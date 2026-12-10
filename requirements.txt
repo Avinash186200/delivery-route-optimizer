@@ -1,0 +1,3 @@
+# The routeopt package has no runtime dependencies (standard library only).
+# Optional, for route plots in docs/img:
+#   matplotlib>=3.5
