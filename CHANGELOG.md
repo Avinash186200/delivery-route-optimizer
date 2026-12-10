@@ -22,6 +22,10 @@
   (`--no-scenario` skips it) and writes its file with LF line endings.
 - No change without windows or truck types: the 1.0.0 benchmark rows reproduce exactly
   and are pinned in tests.
+- Fix: ALNS re-inserts the stores of any trip that a removal step leaves over the shift
+  limit. This can only happen when travel times break the triangle rule (a detour is
+  quicker than the direct road), so on such hand-made matrices ALNS can now differ from
+  1.0.0, which could return an infeasible plan there. Generated instances are unaffected.
 
 ## 1.0.0 - 2026-12-10
 
