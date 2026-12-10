@@ -205,6 +205,11 @@ not be handed to local search or ALNS, which judge trips that way.
   - ALNS scores insertions and acceptance by trip cost.
 - Fixed costs are per truck, so they only appear once trips are on trucks. The
   trip-level solvers do not see them. They are in the reported cost.
+- The solvers and the checker can price the same trip differently. The solvers price a
+  trip at the rate of the smallest type that can carry *that trip*. The checker prices
+  it at the rate of the type its *truck* gets, which is set by the truck's heaviest
+  trip and by the counts. A light trip on a big truck is cheap in the search and dearer
+  in the report.
 - `assign_types` gives each truck a type: trucks in order of their heaviest trip,
   biggest first, each gets the smallest type that can carry that trip and still has
   trucks left. A truck that fits a type also fits every bigger type, so the sets of

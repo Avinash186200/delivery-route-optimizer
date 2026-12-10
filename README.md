@@ -312,6 +312,11 @@ docs/img/            route plots
 - **Truck types are assigned greedily.** Each truck gets the smallest type that fits
   and still has trucks left. That always stays within the counts if any assignment
   can, but it is not guaranteed to be the cheapest assignment.
+- **Search cost and reported cost can differ.** While solving, a trip is priced at the
+  per-km rate of the smallest truck that can carry it. The report prices it at the
+  rate of the truck it actually rides on, which may be bigger (that truck's heaviest
+  trip decides its type). So a light trip on a big truck costs more in the report than
+  the solvers assumed.
 - **Static travel times.** No live traffic or time-of-day speeds.
 - **Pure Python.** Fine up to a few hundred stores. Beyond that you want a compiled
   solver. OR-Tools (an open-source solver suite) is a good free alternative with capacity and time
