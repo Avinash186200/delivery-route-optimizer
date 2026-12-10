@@ -1,8 +1,8 @@
 import pytest
 
 from routeopt import farthest_first
-from routeopt.evaluate import Fleet, check
-from routeopt.instance import generate
+from routeopt.evaluate import Fleet, check, truck_times
+from routeopt.instance import Instance, generate, tiny_instance
 
 
 def test_tiny_matches_hand_trace(tiny, tiny_fleet):
@@ -83,3 +83,45 @@ def test_store_too_big_raises(tiny):
 def test_bad_key_raises(tiny, tiny_fleet):
     with pytest.raises(ValueError):
         farthest_first.solve(tiny, tiny_fleet, by="miles")
+
+
+def with_windows(**slots):
+    """Tiny instance, every node open 0-1000 except the ones given, e.g. s3=(0, 70)."""
+    t = tiny_instance()
+    w = [(0.0, 1000.0)] * 7
+    for key, value in slots.items():
+        w[0 if key == "w" else int(key[1:])] = value
+    return Instance(t.name, t.demand, t.dist, t.time, windows=w)
+
+
+# ------------------------------------------------------------ time windows
+
+
+def test_farthest_first_respects_windows_at_real_arrival_times():
+    # Store 3 (nearest to 5) closes at 70; truck reaches it from 5 at 60 + 5 + 16 = 81.
+    inst = with_windows(s3=(0, 70))
+    fleet = Fleet(capacity=20, max_hours=8, service_min=5)
+    res = farthest_first.solve(inst, fleet, strict=False)
+    assert res.plan[0][0][:1] == [5]
+    assert 3 not in res.plan[0][0]
+    assert check(inst, fleet, res.plan).feasible
+    strict = farthest_first.solve(inst, fleet, strict=True)
+    assert strict.plan[0][0] == [5]  # strict: nearest does not fit, so the trip ends
+    assert check(inst, fleet, strict.plan).feasible
+
+
+def test_farthest_first_secondary_trip_starts_after_reload():
+    inst = with_windows(w=(0, 480))
+    fleet = Fleet(capacity=10, max_hours=8, service_min=5, reload_min=25)
+    res = farthest_first.solve(inst, fleet)
+    truck = res.plan[0]
+    assert len(truck) > 1
+    times = truck_times(inst, fleet, truck)
+    assert times[1].depart == times[0].end + 25
+    assert check(inst, fleet, res.plan).feasible
+
+
+def test_farthest_first_impossible_store_raises():
+    inst = with_windows(s5=(0, 30))  # store 5 is 60 min away
+    with pytest.raises(ValueError, match="store 5"):
+        farthest_first.solve(inst, Fleet(capacity=100, max_hours=8, service_min=5))
