@@ -1,4 +1,5 @@
 import itertools
+import math
 import random
 
 import pytest
@@ -96,3 +97,36 @@ def test_asymmetric_feasible_and_deterministic():
     b = alns.solve(inst, fleet, iterations=200, seed=3)
     assert a.trips == b.trips
     assert check(inst, fleet, a.plan(inst, fleet)).feasible
+
+
+def _plane_instance(points):
+    from routeopt.instance import Instance
+
+    d = [[math.dist(a, b) for b in points] for a in points]
+    return Instance("plane", [0] + [1] * (len(points) - 1), d, [list(r) for r in d])
+
+
+@pytest.mark.parametrize("name, first", [("greedy", 3), ("regret2", 4)])
+def test_insertion_order_greedy_vs_regret(name, first):
+    # Store 3 sits by the warehouse: cheap anywhere, so its regret is near zero.
+    # Store 4 sits next to store 1: cheap in trip [1], costly anywhere else.
+    inst = _plane_instance([(0, 0), (10, 0), (-10, 0), (0, 1), (10, 3)])
+    fleet = Fleet(capacity=10, max_hours=100, service_min=0)
+    state = alns._State(inst, fleet, [[1], [2]])
+    order = []
+    real_insert = state.insert
+
+    def spy(u, r, k):
+        order.append(u)
+        real_insert(u, r, k)
+
+    state.insert = spy
+    alns.REPAIR[name](state, [3, 4], random.Random(0))
+    assert order[0] == first
+    assert any(1 in t and 4 in t for t in state.trips)
+
+
+def test_start_temperature_accepts_five_percent_worse_half_the_time():
+    t0 = alns.start_temperature(1000.0, 0.05)
+    assert math.exp(-50.0 / t0) == pytest.approx(0.5)
+    assert alns.start_temperature(0.0, 0.05) == 1.0

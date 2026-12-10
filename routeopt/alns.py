@@ -17,9 +17,13 @@ weights**: an operator pair earns points when it finds a new best, an
 improvement, or an accepted worse solution, and every segment the weights
 move towards the points earned.
 
-Insertions keep each trip within capacity and the shift limit, using O(1)
-updates of each trip's load and minutes. Trips are packed into trucks at the
-end.
+Insertions keep each trip within capacity and the shift limit. The
+feasibility check for one insertion is O(1) from each trip's cached load and
+minutes; after an insertion the changed trip is recomputed. Trips are packed
+into trucks at the end.
+
+Simplification vs the paper: a candidate equal in km to the current solution
+counts as "accepted" and earns the third score.
 """
 
 from __future__ import annotations
@@ -205,6 +209,12 @@ def _roulette(weights: dict[str, float], rng: random.Random) -> str:
     return name
 
 
+def start_temperature(km: float, start_worse: float) -> float:
+    """Temperature at which a solution ``start_worse`` (e.g. 5%) worse is accepted
+    with probability 0.5: exp(-start_worse * km / T) = 0.5."""
+    return -start_worse * km / math.log(0.5) if km > 0 else 1.0
+
+
 def solve(
     inst: Instance,
     fleet: Fleet,
@@ -235,7 +245,7 @@ def solve(
     best, best_km = [list(t) for t in current], cur_km
     n = inst.n_stores
 
-    temp = -start_worse * cur_km / math.log(0.5) if cur_km > 0 else 1.0
+    temp = start_temperature(cur_km, start_worse)
     cool = end_temp_ratio ** (1.0 / max(1, iterations))
     w_d = {k: 1.0 for k in DESTROY}
     w_r = {k: 1.0 for k in REPAIR}
