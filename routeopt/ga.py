@@ -14,16 +14,34 @@ mutation, elitism. The first individual is the farthest-first solution
 written as a giant tour, so the GA starts no worse than the original method.
 An optional **education** step (the memetic part) runs local search on some
 children and writes the improved trips back into the chromosome.
+
+Time windows and mixed truck sizes change only the split. An arc is allowed
+if the trip keeps every window when run as a truck's first trip (simulated
+store by store) and fits the shift; its weight is the trip's cost
+(:func:`routeopt.evaluate.trip_cost`) instead of km when per-km rates
+differ. Split is still optimal for the trips on their own. Whether the trips
+then pair up well on trucks is decided later by the packing step, so the GA
+does not see that part of the problem.
 """
 
 from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from . import farthest_first, local_search
-from .evaluate import EPS, Fleet, Plan, Trip, pack_trips
+from .evaluate import (
+    EPS,
+    Fleet,
+    Plan,
+    Trip,
+    first_departure,
+    pack_trips,
+    simulate,
+    total_km,
+    trip_times,
+)
 from .instance import Instance
 
 
@@ -31,8 +49,12 @@ def split(inst: Instance, fleet: Fleet, tour: list[int]) -> tuple[float, list[Tr
     """Optimal split of a giant tour into trips. Returns (km, trips).
 
     O(n * L) where L is the longest feasible trip. Raises if some store
-    cannot be served even on its own trip.
+    cannot be served even on its own trip. With windows or mixed per-km rates
+    see :func:`_split_general`; the first value is then the objective (km, or
+    trip cost when rates differ).
     """
+    if inst.windows is not None or fleet.mixed_cost:
+        return _split_general(inst, fleet, tour)
     d, t, dem = inst.dist, inst.time, inst.demand
     n = len(tour)
     best = [math.inf] * (n + 1)
@@ -48,7 +70,7 @@ def split(inst: Instance, fleet: Fleet, tour: list[int]) -> tuple[float, list[Tr
         for j in range(i, n):
             s = tour[j]
             load += dem[s]
-            if load > fleet.capacity:
+            if load > fleet.max_capacity:
                 break
             km += d[prev][s]
             mins += t[prev][s] + fleet.service_min
@@ -60,6 +82,65 @@ def split(inst: Instance, fleet: Fleet, tour: list[int]) -> tuple[float, list[Tr
                     best[j + 1] = cost
                     pred[j + 1] = i
             prev = s
+    if best[n] == math.inf:
+        raise ValueError("tour cannot be split: some store does not fit any trip")
+    trips: list[Trip] = []
+    j = n
+    while j > 0:
+        i = pred[j]
+        trips.append(list(tour[i:j]))
+        j = i
+    trips.reverse()
+    return best[n], trips
+
+
+def _split_general(inst: Instance, fleet: Fleet, tour: list[int]) -> tuple[float, list[Trip]]:
+    """Split with windows and/or truck types.
+
+    For each start position the trip grows one store at a time. Feasibility
+    of each prefix comes from :func:`routeopt.evaluate.simulate`, run as a
+    truck's first trip. Growing a trip stops as soon as a store is late or
+    the minutes up to leaving the last store pass the shift, since adding
+    stores cannot repair either. This costs
+    O(n * L^2) simulator steps rather than O(n * L), which is fine at these
+    sizes and keeps all timing in one place.
+    """
+    d, dem = inst.dist, inst.demand
+    capacity = fleet.max_capacity
+    n = len(tour)
+    best = [math.inf] * (n + 1)
+    pred = [-1] * (n + 1)
+    best[0] = 0.0
+    for i in range(n):
+        if best[i] == math.inf:
+            continue
+        load = 0
+        km = 0.0
+        prev = 0
+        depart = first_departure(inst, [tour[i]])
+        for j in range(i, n):
+            s = tour[j]
+            load += dem[s]
+            if load > capacity:
+                break
+            km += d[prev][s]
+            prev = s
+            end = simulate(inst, fleet, tour[i : j + 1], depart)
+            if end is None:
+                if trip_times(inst, fleet, tour[i : j + 1], depart).late:
+                    break  # a store is late; adding stores cannot fix that
+                continue  # only back too late; a later store may have a shorter way home
+            if end - depart > fleet.max_min + EPS:
+                if end - inst.time[s][0] - depart > fleet.max_min + EPS:
+                    break  # minutes up to leaving s only grow
+                continue
+            trip_km = km + d[s][0]
+            if fleet.mixed_cost:
+                trip_km *= fleet.rate(load)
+            cost = best[i] + trip_km
+            if cost < best[j + 1] - 1e-12:
+                best[j + 1] = cost
+                pred[j + 1] = i
     if best[n] == math.inf:
         raise ValueError("tour cannot be split: some store does not fit any trip")
     trips: list[Trip] = []
@@ -108,9 +189,14 @@ def inversion_mutation(tour: list[int], rng: random.Random) -> list[int]:
 
 @dataclass
 class GAResult:
+    """Best trips found. ``history`` and ``cost`` are in the objective's units:
+    km, or trip cost when the fleet mixes per-km rates (then ``km`` is still
+    plain km)."""
+
     trips: list[Trip]
     km: float
     history: list[float] = field(default_factory=list)
+    cost: float = 0.0
 
     def plan(self, inst: Instance, fleet: Fleet) -> Plan:
         return pack_trips(inst, fleet, self.trips)
@@ -141,7 +227,7 @@ def solve(
             km, _ = split(inst, fleet, tour)
         return km, tour
 
-    seed_plan = farthest_first.solve(inst, replace(fleet, num_trucks=None))
+    seed_plan = farthest_first.solve(inst, fleet.unlimited())
     seed_tour = [s for truck in seed_plan.plan for trip in truck for s in trip]
     population: list[tuple[float, list[int]]] = [(split(inst, fleet, seed_tour)[0], seed_tour)]
     seen = {tuple(seed_tour)}
@@ -181,5 +267,6 @@ def solve(
         history.append(population[0][0])
 
     best_tour = population[0][1]
-    km, trips = split(inst, fleet, best_tour)
-    return GAResult(trips=trips, km=km, history=history)
+    value, trips = split(inst, fleet, best_tour)
+    km = total_km(inst, trips) if fleet.mixed_cost else value
+    return GAResult(trips=trips, km=km, history=history, cost=value)

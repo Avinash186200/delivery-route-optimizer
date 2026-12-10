@@ -24,25 +24,49 @@ into trucks at the end.
 
 Simplification vs the paper: a candidate equal in km to the current solution
 counts as "accepted" and earns the third score.
+
+With time windows the O(1) minutes check is not valid any more (a store's
+waiting depends on everything before it), so each candidate insertion is
+checked by simulating the trip with :func:`routeopt.evaluate.trip_fits_time`.
+With mixed per-km rates the objective, the insertion cost and the acceptance
+test all use trip cost (:func:`routeopt.evaluate.trip_cost`) instead of km.
 """
 
 from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from . import farthest_first, local_search
-from .evaluate import EPS, Fleet, Plan, Trip, pack_trips, trip_km, trip_load, trip_minutes
+from .evaluate import (
+    EPS,
+    Fleet,
+    Plan,
+    Trip,
+    pack_trips,
+    total_km,
+    trip_cost,
+    trip_fits_time,
+    trip_km,
+    trip_load,
+    trip_minutes,
+    trips_objective,
+)
 from .instance import Instance
 
 
 @dataclass
 class ALNSResult:
+    """Best trips found. ``history`` and ``cost`` are in the objective's units:
+    km, or trip cost when the fleet mixes per-km rates (then ``km`` is still
+    plain km)."""
+
     trips: list[Trip]
     km: float
     history: list[float] = field(default_factory=list)
     weights: dict[str, float] = field(default_factory=dict)
+    cost: float = 0.0
 
     def plan(self, inst: Instance, fleet: Fleet) -> Plan:
         return pack_trips(inst, fleet, self.trips)
@@ -115,27 +139,45 @@ class _State:
         self.trips = [list(t) for t in trips if t]
         self.loads = [trip_load(inst, t) for t in self.trips]
         self.mins = [trip_minutes(inst, fleet, t) for t in self.trips]
+        self.kms = [trip_km(inst, t) for t in self.trips] if fleet.mixed_cost else []
 
     def best_in(self, u: int, r: int) -> tuple[float, int] | None:
-        """Cheapest feasible (km delta, position) for store u in trip r."""
+        """Cheapest feasible (cost delta, position) for store u in trip r.
+
+        The cost delta is km, or trip cost when per-km rates differ.
+        """
         inst, fleet = self.inst, self.fleet
-        if self.loads[r] + inst.demand[u] > fleet.capacity:
+        if self.loads[r] + inst.demand[u] > fleet.max_capacity:
             return None
         d, t = inst.dist, inst.time
         trip = self.trips[r]
+        timed = inst.windows is not None
+        mixed = fleet.mixed_cost
+        if mixed:
+            km_r = self.kms[r]
+            old_rate = fleet.rate(self.loads[r])
+            new_rate = fleet.rate(self.loads[r] + inst.demand[u])
         best = None
         for k in range(len(trip) + 1):
             x = trip[k - 1] if k > 0 else 0
             y = trip[k] if k < len(trip) else 0
             delta = d[x][u] + d[u][y] - d[x][y]
+            if mixed:
+                delta = (km_r + delta) * new_rate - km_r * old_rate
             if best is not None and delta >= best[0]:
                 continue
-            new_min = self.mins[r] + t[x][u] + t[u][y] - t[x][y] + fleet.service_min
-            if new_min <= fleet.max_min + EPS:
+            if timed:
+                ok = trip_fits_time(inst, fleet, trip[:k] + [u] + trip[k:])
+            else:
+                new_min = self.mins[r] + t[x][u] + t[u][y] - t[x][y] + fleet.service_min
+                ok = new_min <= fleet.max_min + EPS
+            if ok:
                 best = (delta, k)
         return best
 
     def new_trip_cost(self, u: int) -> float:
+        if self.fleet.mixed_cost:
+            return trip_cost(self.inst, self.fleet, [u])
         return self.inst.dist[0][u] + self.inst.dist[u][0]
 
     def insert(self, u: int, r: int, k: int) -> None:
@@ -143,10 +185,14 @@ class _State:
             self.trips.append([u])
             self.loads.append(self.inst.demand[u])
             self.mins.append(trip_minutes(self.inst, self.fleet, [u]))
+            if self.fleet.mixed_cost:
+                self.kms.append(trip_km(self.inst, [u]))
             return
         self.trips[r].insert(k, u)
         self.loads[r] += self.inst.demand[u]
         self.mins[r] = trip_minutes(self.inst, self.fleet, self.trips[r])
+        if self.fleet.mixed_cost:
+            self.kms[r] = trip_km(self.inst, self.trips[r])
 
 
 def _repair(state: _State, removed: list[int], regret: bool, rng: random.Random) -> None:
@@ -238,10 +284,11 @@ def solve(
     """
     rng = random.Random(seed)
     if initial is None:
-        res = farthest_first.solve(inst, replace(fleet, num_trucks=None))
+        res = farthest_first.solve(inst, fleet.unlimited())
         initial = [trip for truck in res.plan for trip in truck]
     current = [list(t) for t in initial if t]
-    cur_km = sum(trip_km(inst, t) for t in current)
+    # "km" below is the objective: km, or trip cost with mixed per-km rates.
+    cur_km = trips_objective(inst, fleet, current)
     best, best_km = [list(t) for t in current], cur_km
     n = inst.n_stores
 
@@ -266,7 +313,7 @@ def solve(
         state = _State(inst, fleet, partial)
         REPAIR[rn](state, removed, rng)
         cand = state.trips
-        cand_km = sum(trip_km(inst, t) for t in cand)
+        cand_km = trips_objective(inst, fleet, cand)
 
         score = 0.0
         if cand_km < best_km - 1e-9:
@@ -296,7 +343,8 @@ def solve(
 
     if polish:
         best = local_search.improve(inst, fleet, best)
-        best_km = sum(trip_km(inst, t) for t in best)
+        best_km = trips_objective(inst, fleet, best)
     weights = {f"destroy:{k}": round(v, 3) for k, v in w_d.items()}
     weights.update({f"repair:{k}": round(v, 3) for k, v in w_r.items()})
-    return ALNSResult(trips=best, km=best_km, history=history, weights=weights)
+    km = total_km(inst, best) if fleet.mixed_cost else best_km
+    return ALNSResult(trips=best, km=km, history=history, weights=weights, cost=best_km)
