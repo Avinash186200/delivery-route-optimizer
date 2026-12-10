@@ -15,6 +15,7 @@ Shift time counts driving plus the service time spent at each store.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 from .instance import Instance
 
@@ -56,7 +57,7 @@ def trip_km(inst: Instance, trip: Trip) -> float:
         return 0.0
     d = inst.dist
     total = d[0][trip[0]] + d[trip[-1]][0]
-    for a, b in zip(trip, trip[1:]):
+    for a, b in pairwise(trip):
         total += d[a][b]
     return total
 
@@ -67,7 +68,7 @@ def trip_minutes(inst: Instance, fleet: Fleet, trip: Trip) -> float:
         return 0.0
     t = inst.time
     total = t[0][trip[0]] + t[trip[-1]][0]
-    for a, b in zip(trip, trip[1:]):
+    for a, b in pairwise(trip):
         total += t[a][b]
     return total + fleet.service_min * len(trip)
 

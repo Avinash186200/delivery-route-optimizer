@@ -130,8 +130,14 @@ def _swap_pass(inst: Instance, fleet: Fleet, trips: list[Trip]) -> bool:
                     x = tb[j - 1] if j > 0 else 0
                     y = tb[j + 1] if j + 1 < len(tb) else 0
                     delta = (
-                        d[p][v] + d[v][q] - d[p][u] - d[u][q]
-                        + d[x][u] + d[u][y] - d[x][v] - d[v][y]
+                        d[p][v]
+                        + d[v][q]
+                        - d[p][u]
+                        - d[u][q]
+                        + d[x][u]
+                        + d[u][y]
+                        - d[x][v]
+                        - d[v][y]
                     )
                     if delta < -IMPROVE:
                         na = ta[:i] + [v] + ta[i + 1 :]
@@ -144,9 +150,7 @@ def _swap_pass(inst: Instance, fleet: Fleet, trips: list[Trip]) -> bool:
     return moved
 
 
-def improve(
-    inst: Instance, fleet: Fleet, trips: list[Trip], max_rounds: int = 50
-) -> list[Trip]:
+def improve(inst: Instance, fleet: Fleet, trips: list[Trip], max_rounds: int = 50) -> list[Trip]:
     """Run all four moves until none improves. Returns a new list of trips."""
     trips = [list(t) for t in trips if t]
     for _ in range(max_rounds):

@@ -97,9 +97,7 @@ def solve(
         far = max(unserved, key=lambda s: (key[0][s], -s))
         trip = _build_trip(inst, fleet, far, unserved, fleet.max_min, key, strict)
         if not trip:
-            raise ValueError(
-                f"store {far} cannot be served even by an empty truck with full hours"
-            )
+            raise ValueError(f"store {far} cannot be served even by an empty truck with full hours")
         truck = [trip]
         used = trip_minutes(inst, fleet, trip)
         while multi_trip and unserved:

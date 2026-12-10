@@ -1,3 +1,4 @@
+import itertools
 import random
 
 import pytest
@@ -72,14 +73,18 @@ def test_alns_improves_its_start_and_stays_feasible(inst40, fleet):
     start = savings.solve_trips(inst40, fleet)
     res = alns.solve(inst40, fleet, iterations=300, seed=1, initial=start, polish=False)
     assert res.km <= total_km(inst40, start) + 1e-9
-    assert all(b <= a + 1e-9 for a, b in zip(res.history, res.history[1:]))
+    assert all(b <= a + 1e-9 for a, b in itertools.pairwise(res.history))
     assert check(inst40, fleet, res.plan(inst40, fleet)).feasible
 
 
 def test_weights_adapt(inst40, fleet):
     res = alns.solve(inst40, fleet, iterations=400, seed=2, segment=50)
     assert set(res.weights) == {
-        "destroy:random", "destroy:worst", "destroy:related", "repair:greedy", "repair:regret2"
+        "destroy:random",
+        "destroy:worst",
+        "destroy:related",
+        "repair:greedy",
+        "repair:regret2",
     }
     assert len(set(res.weights.values())) > 1
 

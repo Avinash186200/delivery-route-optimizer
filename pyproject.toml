@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "delivery-route-optimizer"
+version = "1.0.0"
+description = "Warehouse-to-store delivery routing: a farthest-first sweep with secondary trips, plus savings, local search, a genetic algorithm and ALNS."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Avinash Mishra" }]
+requires-python = ">=3.10"
+dependencies = []
+keywords = ["vehicle-routing", "genetic-algorithm", "alns", "operations-research", "logistics"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+    "Topic :: Scientific/Engineering :: Mathematics",
+]
+
+[project.optional-dependencies]
+plot = ["matplotlib>=3.5"]
+dev = ["pytest>=7.0", "ruff>=0.6"]
+
+[project.scripts]
+routeopt = "routeopt.cli:main"
+
+[tool.setuptools]
+packages = ["routeopt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

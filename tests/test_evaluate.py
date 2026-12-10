@@ -22,9 +22,10 @@ def test_trip_km_and_minutes(tiny, tiny_fleet):
 def test_shift_counts_reload(tiny):
     f = Fleet(capacity=10, max_hours=8, service_min=5, reload_min=30)
     truck = [[1], [4]]
-    assert shift_minutes(tiny, f, truck) == trip_minutes(tiny, f, [1]) + trip_minutes(
-        tiny, f, [4]
-    ) + 30
+    assert (
+        shift_minutes(tiny, f, truck)
+        == trip_minutes(tiny, f, [1]) + trip_minutes(tiny, f, [4]) + 30
+    )
 
 
 def test_feasible_plan_passes(tiny, tiny_fleet):
