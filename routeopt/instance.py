@@ -45,6 +45,10 @@ class Instance:
         for name, m in (("dist", self.dist), ("time", self.time)):
             if len(m) != n or any(len(row) != n for row in m):
                 raise ValueError(f"{name} matrix must be {n}x{n}")
+        if any(q < 0 for q in self.demand):
+            raise ValueError("demands must be >= 0")
+        if any(x < 0 for m in (self.dist, self.time) for row in m for x in row):
+            raise ValueError("distances and times must be >= 0")
         if self.coords and len(self.coords) != n:
             raise ValueError("coords length must match demand length")
 

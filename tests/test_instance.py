@@ -86,3 +86,10 @@ def test_instance_validates_matrices():
 def test_winding_below_one_rejected():
     with pytest.raises(ValueError):
         build_matrices([(0, 0), (0, 1)], winding=0.9)
+
+
+def test_negative_values_rejected():
+    with pytest.raises(ValueError):
+        Instance("x", [0, -1], [[0, 1], [1, 0]], [[0, 1], [1, 0]])
+    with pytest.raises(ValueError):
+        Instance("x", [0, 1], [[0, -1], [1, 0]], [[0, 1], [1, 0]])

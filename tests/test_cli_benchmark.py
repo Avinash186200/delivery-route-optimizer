@@ -61,3 +61,12 @@ def test_cli_benchmark_writes_markdown(tmp_path):
 def test_plot_saved(tmp_path):
     benchmark.run((15,), Fleet(), only=["farthest-first +", "savings"], plot_dir=tmp_path)
     assert (tmp_path / "routes_n15.png").stat().st_size > 1000
+
+
+def test_cli_check_malformed_plan_file(tmp_path, capsys):
+    inst = tmp_path / "inst.json"
+    cli.main(["generate", "--stores", "5", "--out", str(inst)])
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps({"plan": [[1, 2, 3]]}))
+    assert cli.main(["check", "--instance", str(inst), "--plan", str(bad)]) == 1
+    assert "PROBLEM" in capsys.readouterr().out

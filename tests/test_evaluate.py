@@ -87,3 +87,19 @@ def test_pack_trips_respects_shift(inst40):
 def test_fleet_validation(kwargs):
     with pytest.raises(ValueError):
         Fleet(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "plan, msg",
+    [
+        ([[1, 2, 3]], "must be a list of store ids"),
+        ([[[1.0, 2]]], "is not an integer"),
+        ([[[True]]], "is not an integer"),
+        ({"a": 1}, "list of trucks"),
+        ([5], "list of trips"),
+    ],
+)
+def test_malformed_plan_is_reported_not_crashed(tiny, tiny_fleet, plan, msg):
+    rep = check(tiny, tiny_fleet, plan)
+    assert not rep.feasible
+    assert msg in rep.problems[0]

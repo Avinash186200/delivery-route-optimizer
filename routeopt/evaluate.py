@@ -148,6 +148,9 @@ def check(inst: Instance, fleet: Fleet, plan: Plan) -> Report:
     within capacity, every truck shift within the hours limit, and the truck
     count within the fleet size if one is set.
     """
+    shape = _shape_problem(plan)
+    if shape:
+        return Report(km=0.0, hours=0.0, trucks=0, trips=0, feasible=False, problems=[shape])
     problems: list[str] = []
     seen: dict[int, int] = {}
     valid = set(inst.stores)
@@ -188,6 +191,22 @@ def check(inst: Instance, fleet: Fleet, plan: Plan) -> Report:
         feasible=not problems,
         problems=problems,
     )
+
+
+def _shape_problem(plan: object) -> str | None:
+    """A plan must be a list of trucks, each a list of trips, each a list of int ids."""
+    if not isinstance(plan, list):
+        return "plan must be a list of trucks"
+    for k, truck in enumerate(plan):
+        if not isinstance(truck, list):
+            return f"truck {k} must be a list of trips"
+        for n, trip in enumerate(truck):
+            if not isinstance(trip, list):
+                return f"truck {k} trip {n} must be a list of store ids"
+            for s in trip:
+                if isinstance(s, bool) or not isinstance(s, int):
+                    return f"truck {k} trip {n}: store id {s!r} is not an integer"
+    return None
 
 
 def total_km(inst: Instance, trips: list[Trip]) -> float:
