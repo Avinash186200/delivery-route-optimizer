@@ -179,3 +179,17 @@ def test_farthest_first_stops_when_every_type_is_used_up():
     assert res.unserved
     served = {s for truck in res.plan for trip in truck for s in trip}
     assert served | set(res.unserved) == set(inst.stores)
+
+
+@pytest.mark.parametrize("multi_trip", [False, True])
+def test_farthest_first_skips_stores_too_heavy_for_the_trucks_left(multi_trip):
+    # One large truck and many small ones. Once the large truck is used, the
+    # sweep must go on serving the stores a small truck can carry.
+    inst = generate(30, seed=0, demand_range=(5, 40))
+    fleet = Fleet(types=(TruckType("small", 30, count=20), TruckType("large", 80, count=1)))
+    res = farthest_first.solve(inst, fleet, multi_trip=multi_trip)
+    assert res.unserved
+    assert all(inst.demand[s] > 30 for s in res.unserved)
+    rep = check(inst, fleet, res.plan)
+    assert [p for p in rep.problems if "not served" not in p] == []
+    assert rep.type_counts["large"] == 1

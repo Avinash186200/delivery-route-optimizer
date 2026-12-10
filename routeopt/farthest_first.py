@@ -32,8 +32,10 @@ the truck is back, plus the reload time.
 
 With **mixed truck sizes**, each new truck is the largest type that still has
 trucks left, so the sweep can fill it; :func:`routeopt.evaluate.assign_types`
-later gives lightly loaded trucks a smaller type. When every type has run
-out the sweep stops, as it does when ``num_trucks`` is reached.
+later gives lightly loaded trucks a smaller type. Once the bigger types are
+used up, stores too heavy for the types left are skipped and the sweep goes on
+with the rest; they stay unserved. When every type has run out the sweep
+stops, as it does when ``num_trucks`` is reached.
 """
 
 from __future__ import annotations
@@ -185,34 +187,41 @@ def solve(
         if ttype is None:
             break
         cap = ttype.capacity
-        far = max(unserved, key=lambda s: (key[0][s], -s))
+        # With the bigger types used up, only stores this type can carry are
+        # in play; the heavier ones stay unserved. Otherwise pool is unserved.
+        pool = unserved
+        if cap < fleet.max_capacity:
+            pool = {s for s in unserved if inst.demand[s] <= cap}
+            if not pool:
+                break
+        far = max(pool, key=lambda s: (key[0][s], -s))
         if inst.windows is None:
-            trip = _build_trip(inst, fleet, far, unserved, fleet.max_min, key, strict, cap)
+            trip = _build_trip(inst, fleet, far, pool, fleet.max_min, key, strict, cap)
         else:
-            trip = _build_timed_trip(inst, fleet, far, unserved, [], key, strict, cap)
+            trip = _build_timed_trip(inst, fleet, far, pool, [], key, strict, cap)
         if not trip:
-            if cap < fleet.max_capacity:
-                break  # the bigger trucks are used up; leave the rest unserved
             raise ValueError(f"store {far} cannot be served even by an empty truck with full hours")
         used_types[ttype.name] = used_types.get(ttype.name, 0) + 1
         truck = [trip]
         if inst.windows is None:
             used = trip_minutes(inst, fleet, trip)
-            while multi_trip and unserved:
+            while multi_trip and pool:
                 left = fleet.max_min - used - fleet.reload_min
-                near = min(unserved, key=lambda s: (key[0][s], s))
-                nxt = _build_trip(inst, fleet, near, unserved, left, key, strict, cap)
+                near = min(pool, key=lambda s: (key[0][s], s))
+                nxt = _build_trip(inst, fleet, near, pool, left, key, strict, cap)
                 if not nxt:
                     break
                 truck.append(nxt)
                 used += fleet.reload_min + trip_minutes(inst, fleet, nxt)
         else:
-            while multi_trip and unserved:
-                near = min(unserved, key=lambda s: (key[0][s], s))
-                nxt = _build_timed_trip(inst, fleet, near, unserved, truck, key, strict, cap)
+            while multi_trip and pool:
+                near = min(pool, key=lambda s: (key[0][s], s))
+                nxt = _build_timed_trip(inst, fleet, near, pool, truck, key, strict, cap)
                 if not nxt:
                     break
                 truck.append(nxt)
+        if pool is not unserved:
+            unserved -= {s for t in truck for s in t}
         plan.append(truck)
     return SweepResult(plan=plan, unserved=sorted(unserved))
 

@@ -216,7 +216,9 @@ not be handed to local search or ALNS, which judge trips that way.
 - `pack_trips` opens each new truck as the smallest type that fits the trip and still
   has trucks left, so its choices agree with `assign_types`. The sweep cannot know a
   truck's load in advance, so it opens the largest type with trucks left and lets
-  `assign_types` give lightly loaded trucks a smaller type afterwards.
+  `assign_types` give lightly loaded trucks a smaller type afterwards. Once the bigger
+  types are used up, the sweep skips stores too heavy for the types left and carries
+  on with the rest; the heavy ones are reported as unserved.
 - `check` reports a trip heavier than its truck's type, more trucks of a type than its
   count, and the total against `num_trucks`. The report gains `cost` and trucks per
   type; with the default fleet `as_row()` is unchanged.
