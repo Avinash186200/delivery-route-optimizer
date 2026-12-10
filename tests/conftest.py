@@ -1,6 +1,9 @@
+import itertools
+
 import pytest
 
 from routeopt.evaluate import Fleet
+from routeopt.ga import split
 from routeopt.instance import generate, tiny_instance
 
 
@@ -24,3 +27,12 @@ def inst40():
 def fleet():
     return Fleet()
 
+
+def _brute_force_km(inst, fleet):
+    """Optimal total km for an unlimited fleet: best split over every tour."""
+    return min(split(inst, fleet, list(p))[0] for p in itertools.permutations(inst.stores))
+
+
+@pytest.fixture
+def brute_force_km():
+    return _brute_force_km
