@@ -11,3 +11,5 @@ htmlcov/
 # local scratch output
 out/
 *.plan.json
+/inst.json
+/plan.json

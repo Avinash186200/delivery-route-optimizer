@@ -22,7 +22,7 @@ from .instance import Instance, generate
 METHODS = ("farthest", "savings", "farthest-ls", "savings-ls", "ga", "alns")
 
 
-def _fleet_args(p: argparse.ArgumentParser) -> None:
+def _fleet_args(p: argparse.ArgumentParser, trucks: bool = True) -> None:
     g = p.add_argument_group("fleet")
     g.add_argument("--capacity", type=int, default=60, help="units per truck (default 60)")
     g.add_argument("--max-hours", type=float, default=8.0, help="shift limit (default 8)")
@@ -30,7 +30,8 @@ def _fleet_args(p: argparse.ArgumentParser) -> None:
     g.add_argument(
         "--reload-min", type=float, default=0.0, help="minutes between trips (default 0)"
     )
-    g.add_argument("--trucks", type=int, default=None, help="fleet size (default unlimited)")
+    if trucks:
+        g.add_argument("--trucks", type=int, default=None, help="fleet size (default unlimited)")
 
 
 def _instance_args(p: argparse.ArgumentParser) -> None:
@@ -41,7 +42,7 @@ def _instance_args(p: argparse.ArgumentParser) -> None:
 
 
 def _fleet(a: argparse.Namespace) -> Fleet:
-    return Fleet(a.capacity, a.max_hours, a.service_min, a.reload_min, a.trucks)
+    return Fleet(a.capacity, a.max_hours, a.service_min, a.reload_min, getattr(a, "trucks", None))
 
 
 def _instance(a: argparse.Namespace) -> Instance:
@@ -175,7 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--only", nargs="*", help="run only methods whose name contains these words")
     b.add_argument("--out", type=Path, help="write the markdown here, e.g. docs/results.md")
     b.add_argument("--plots", type=Path, help="save route plots here (needs matplotlib)")
-    _fleet_args(b)
+    _fleet_args(b, trucks=False)  # the benchmark always uses unlimited trucks
     b.set_defaults(func=cmd_benchmark)
     return ap
 
