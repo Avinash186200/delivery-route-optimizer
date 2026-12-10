@@ -96,7 +96,7 @@ def test_published_80_and_150_store_rows_reproduce():
         )
         for r in rows
     }
-    assert got == {
+    want = {
         (80, "Farthest-first + secondary trips"): (1432.2, 54.3, 7, 12),
         (80, "Clarke-Wright savings"): (1067.9, 43.8, 7, 10),
         (80, "Savings + local search"): (1063.0, 43.7, 7, 10),
@@ -104,6 +104,15 @@ def test_published_80_and_150_store_rows_reproduce():
         (150, "Clarke-Wright savings"): (1821.5, 77.0, 12, 18),
         (150, "Savings + local search"): (1780.4, 75.9, 12, 18),
     }
+    # km and hours are compared to within one rounding step: the 150-store savings + local
+    # search total is 1780.4499..., and Python 3.12's more accurate float sum() lands on
+    # 1780.45, which rounds to 1780.5. Trucks and trips must match exactly.
+    assert got.keys() == want.keys()
+    for key, (km, hours, trucks, trips) in want.items():
+        g_km, g_hours, g_trucks, g_trips = got[key]
+        assert (g_trucks, g_trips) == (trucks, trips), key
+        assert abs(g_km - km) <= 0.1 + 1e-9, key
+        assert abs(g_hours - hours) <= 0.1 + 1e-9, key
 
 
 def test_default_table_layout_is_unchanged():
