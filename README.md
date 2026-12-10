@@ -212,14 +212,16 @@ python -m routeopt solve --instance inst.json --method savings-ls --reload-min 2
 ```
 
 ```
-truck 1 (small) trip 1: W -> 3 -> 16 -> 19 -> 7 -> 14 -> W  [leave 0, back 299 min]
-truck 2 (large) trip 1: W -> 10 -> 1 -> 12 -> 13 -> 5 -> 11 -> 15 -> 6 -> 8 -> 17 -> W  [leave 0, back 378 min]
-truck 3 (small) trip 1: W -> 18 -> 9 -> 20 -> 4 -> 2 -> W  [leave 142, back 419 min]
+truck 1 (small) trip 1: W -> 3 -> 16 -> 19 -> 7 -> 14 -> W  [leave 110, back 299 min]
+truck 2 (large) trip 1: W -> 10 -> 1 -> 12 -> 13 -> 5 -> 11 -> 15 -> 6 -> 8 -> 17 -> W  [leave 123, back 391 min]
+truck 3 (small) trip 1: W -> 18 -> 9 -> 20 -> 4 -> 2 -> W  [leave 203, back 480 min]
 
-{"km": 308.0, "hours": 15.9, "trucks": 3, "trips": 3, "feasible": true, "cost": 335.5, "types": {"small": 2, "large": 1}, "wait_h": 3.8}
+{"km": 308.0, "hours": 12.2, "trucks": 3, "trips": 3, "feasible": true, "cost": 335.5, "types": {"small": 2, "large": 1}, "wait_h": 0.1}
 ```
 
-Truck 3 leaves at 142 minutes because its first store's slot opens at 173. `check`
+Each truck leaves as late as its slots allow, because that gives the shortest shift
+with the least waiting. Truck 3 leaves at 203 and is back exactly when the warehouse
+closes at 480. `check`
 takes the same `--truck-types` and reports late stores, late returns, overloaded
 trucks and too many trucks of a type, in plain words.
 

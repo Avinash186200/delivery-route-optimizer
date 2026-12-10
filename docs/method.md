@@ -119,13 +119,21 @@ Both are off by default. With no windows and no truck types every code path is t
 - Windows are hard. Arriving early means waiting until `earliest`. Starting service
   after `latest` is not allowed. A truck leaves no earlier than the warehouse opens
   and must be back by the time it closes.
-- A truck's first trip leaves as late as it can without waiting at its first store:
-  `depart = max(open, earliest(first) - drive(warehouse, first))`. Each later trip
-  leaves when the truck is back, plus the reload time.
 - Shift = last return minus first departure, waiting included. It must fit `max_hours`.
-- All of this is in one function, `evaluate.simulate(inst, fleet, trip, start)`, which
-  returns the return time or None. `trip_times` is the same walk with the details
-  recorded, for the checker. No solver has its own copy of the timing rules.
+- A truck leaves as late as it can while every window on all of its trips can still be
+  kept, and never before the warehouse opens (`evaluate.truck_departure`). Each later
+  trip leaves when the truck is back, plus the reload time. The latest departure comes
+  from one backward pass: be back by closing time, so start the last store by
+  close - drive home - service, and so on back through every trip.
+- Why the latest departure: with hard windows, return time minus departure time never
+  grows when the truck leaves later. Leaving later can only cut waiting. So the latest
+  departure that keeps every window also gives the shortest shift, and a truck day is
+  feasible at all exactly when it is feasible at that departure.
+- The timing itself is in one function, `evaluate.simulate(inst, fleet, trip, start)`,
+  which returns the return time or None. `trip_times` is the same walk with the
+  details recorded, for the checker. Packing, the checker, the sweep and the GA split
+  all time a truck day the same way (`truck_span`). No solver has its own copy of the
+  rules.
 
 Hand-checked on the tiny instance (minutes = 2 x km, 5 min service), all in
 `tests/test_windows.py`:
@@ -135,22 +143,25 @@ Hand-checked on the tiny instance (minutes = 2 x km, 5 min service), all in
 | Waiting | leave 0, store 1 at 24, leave 29, store 2 at 43, slot opens 100: wait 57, leave 105, back 141 | back 141 |
 | Late | same trip, but store 2 closes at 40: reached at 43 | infeasible |
 | Warehouse close | the waiting trip with the warehouse closing at 140 | back 141 > 140, infeasible |
-| Delayed departure | trip [2, 1], store 2 opens at 100 and is 36 min away | leave 64, back 148, no waiting |
-| Second trip | [4] back at 41, reload 30, leave 71, store 1 at 95, opens 110 | wait 15, back 139, shift 139 |
+| Latest departure | trip [2, 1], store 2's slot is 100-200: back pass says leave by 200 - 36 | leave 164, back 248, no waiting |
+| Second trip | [4] then [1], reload 30, store 1's slot 110-120: back pass says leave by 25 | [4] 25-66, [1] leaves 96, store 1 at 120, back 149, shift 124 |
+| Forced waiting | as above, but store 4 closes at 20: leave by 2 | [4] back 43, [1] leaves 73, waits 13 at store 1, shift 137 |
+| Later departure rescues a trip | store 2's slot is 400-450, 2 h shift | leave 420, back 480: a 1 h shift |
 
 ### Time windows: split, then pack
 
 The trip-level solvers (savings, local search, the GA split, ALNS) work on trips, not
 trucks. With windows they treat a trip as feasible if it fits capacity, every window
-and the shift when it runs as a truck's first trip. Leaving earlier never makes a trip
-arrive later (waiting is allowed and travel times are fixed), so this is the most
-generous test a trip can get.
+and the shift when it runs as a truck's only trip, leaving at its latest departure.
+That is the shortest shift the trip can have, so this is the most generous test a trip
+can get.
 
 The packing step (`pack_trips`) then puts trips onto trucks. It takes trips in order of
 their latest feasible departure, earliest first, and puts each at the end of the first
-truck where the simulated times still work: the truck leaves on return plus reload,
-every window holds, and the whole shift fits. Otherwise it opens a new truck. A trip
-always fits alone, because that is how it was judged. With no windows every trip ties
+truck where the truck day, with the trip added and timed by the rule above, keeps
+every window and fits the shift. Adding a trip can make the truck leave earlier, so
+the whole day is re-timed each time. Otherwise it opens a new truck. A trip always
+fits alone, because that is how it was judged. With no windows every trip ties
 on latest departure and the order is longest first, the same as the 1.0.0 packing.
 
 This decomposition is a simplification, and it has costs:
@@ -163,16 +174,19 @@ This decomposition is a simplification, and it has costs:
   of a giant tour into trips that each fit on their own (tested against all cuts), but
   that is not the cheapest set of truck days.
 - **Packing is greedy.** First fit in latest-departure order. It never reorders the
-  trips already on a truck, and never delays a departure to save waiting.
-- **Waiting is reported, not minimised.** No objective counts it.
+  trips already on a truck.
+- **Waiting is reported, not minimised.** Leaving as late as possible removes the
+  waiting that can be removed for a given order of stores and trips, but no objective
+  counts waiting, so no solver changes the order to cut it.
 
 A fuller method would carry truck start times inside the search (time-window
 multi-trip VRP). That is a larger change than this release.
 
 The farthest-first sweep is different: it builds whole truck days, so it checks every
-nearest-neighbour candidate at its real arrival time. One extra rule: a secondary trip
-must also fit as a first trip. It rarely binds, but without it a trip that only works
-late in the day could not be handed to local search or ALNS, which judge trips that way.
+nearest-neighbour candidate on the truck's whole day, timed the same way as the
+checker times it. One extra rule: a secondary trip must also fit as a truck's only
+trip. It rarely binds, but without it a trip that only works late in the day could
+not be handed to local search or ALNS, which judge trips that way.
 
 ### Mixed truck sizes
 

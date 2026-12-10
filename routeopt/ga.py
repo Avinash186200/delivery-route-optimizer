@@ -16,12 +16,12 @@ An optional **education** step (the memetic part) runs local search on some
 children and writes the improved trips back into the chromosome.
 
 Time windows and mixed truck sizes change only the split. An arc is allowed
-if the trip keeps every window when run as a truck's first trip (simulated
-store by store) and fits the shift; its weight is the trip's cost
-(:func:`routeopt.evaluate.trip_cost`) instead of km when per-km rates
-differ. Split is still optimal for the trips on their own. Whether the trips
-then pair up well on trucks is decided later by the packing step, so the GA
-does not see that part of the problem.
+if the trip keeps every window when run as a truck's only trip (leaving as
+late as its windows allow, then simulated store by store) and fits the
+shift; its weight is the trip's cost (:func:`routeopt.evaluate.trip_cost`)
+instead of km when per-km rates differ. Split is still optimal for the
+trips on their own. Whether the trips then pair up well on trucks is decided
+later by the packing step, so the GA does not see that part of the problem.
 """
 
 from __future__ import annotations
@@ -36,10 +36,10 @@ from .evaluate import (
     Fleet,
     Plan,
     Trip,
-    first_departure,
+    opening,
     pack_trips,
-    simulate,
     total_km,
+    trip_span,
     trip_times,
 )
 from .instance import Instance
@@ -97,16 +97,18 @@ def split(inst: Instance, fleet: Fleet, tour: list[int]) -> tuple[float, list[Tr
 def _split_general(inst: Instance, fleet: Fleet, tour: list[int]) -> tuple[float, list[Trip]]:
     """Split with windows and/or truck types.
 
-    For each start position the trip grows one store at a time. Feasibility
-    of each prefix comes from :func:`routeopt.evaluate.simulate`, run as a
-    truck's first trip. Growing a trip stops as soon as a store is late or
-    the minutes up to leaving the last store pass the shift, since adding
-    stores cannot repair either. This costs
-    O(n * L^2) simulator steps rather than O(n * L), which is fine at these
-    sizes and keeps all timing in one place.
+    For each start position the trip grows one store at a time. Each prefix
+    is timed as a truck's only trip (:func:`routeopt.evaluate.trip_span`:
+    leave as late as the windows allow, then simulate). Growing a trip stops
+    when a store is late even if the truck leaves the moment the warehouse
+    opens, or when drive plus service minutes alone pass the shift, since
+    adding stores cannot repair either. This costs O(n * L^2) simulator
+    steps rather than O(n * L), which is fine at these sizes and keeps all
+    timing in one place.
     """
     d, dem = inst.dist, inst.demand
     capacity = fleet.max_capacity
+    open_ = opening(inst)[0]
     n = len(tour)
     best = [math.inf] * (n + 1)
     pred = [-1] * (n + 1)
@@ -116,23 +118,24 @@ def _split_general(inst: Instance, fleet: Fleet, tour: list[int]) -> tuple[float
             continue
         load = 0
         km = 0.0
+        mins = 0.0
         prev = 0
-        depart = first_departure(inst, [tour[i]])
         for j in range(i, n):
             s = tour[j]
             load += dem[s]
             if load > capacity:
                 break
             km += d[prev][s]
+            mins += inst.time[prev][s] + fleet.service_min
+            if mins > fleet.max_min + EPS:
+                break  # drive and service alone pass the shift; waiting only adds
             prev = s
-            end = simulate(inst, fleet, tour[i : j + 1], depart)
-            if end is None:
-                if trip_times(inst, fleet, tour[i : j + 1], depart).late:
-                    break  # a store is late; adding stores cannot fix that
-                continue  # only back too late; a later store may have a shorter way home
-            if end - depart > fleet.max_min + EPS:
-                if end - inst.time[s][0] - depart > fleet.max_min + EPS:
-                    break  # minutes up to leaving s only grow
+            span = trip_span(inst, fleet, tour[i : j + 1])
+            if span is None:
+                if trip_times(inst, fleet, tour[i : j + 1], open_).late:
+                    break  # a store is late even leaving at opening time
+                continue  # may be fixed by a later store with a shorter way home
+            if span[1] - span[0] > fleet.max_min + EPS:
                 continue
             trip_km = km + d[s][0]
             if fleet.mixed_cost:

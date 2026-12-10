@@ -52,10 +52,10 @@ The trip-level solvers minimise trip cost (km x the rate of the smallest truck t
 
 | Method | Cost | Total km | Total hours | Waiting (h) | Trucks | Trips | Runtime (s) | Gap vs best |
 |---|---:|---:|---:|---:|---|---:|---:|---:|
-| Farthest-first, one trip per truck | 1796.8 | 1252.5 | 57.4 | 8.2 | 3 small + 8 large | 11 | 0.00 | 39.0% |
-| Farthest-first + secondary trips | 1871.5 | 1489.1 | 62.5 | 4.9 | 4 small + 6 large | 15 | 0.00 | 44.8% |
-| Farthest-first + local search | 1445.7 | 1155.3 | 54.5 | 7.5 | 4 small + 5 large | 11 | 0.02 | 11.8% |
-| Clarke-Wright savings | 1433.9 | 1030.7 | 54.9 | 12.1 | 3 small + 7 large | 10 | 0.00 | 10.9% |
-| Savings + local search | 1361.7 | 1032.7 | 54.8 | 12.0 | 4 small + 6 large | 10 | 0.01 | 5.3% |
-| Genetic algorithm (split + education) | 1301.3 | 1050.9 | 48.2 | 4.5 | 4 small + 5 large | 10 | 14.49 | 0.6% |
-| ALNS | 1292.9 | 1035.6 | 49.9 | 6.7 | 4 small + 5 large | 10 | 8.82 | 0.0% |
+| Farthest-first, one trip per truck | 1796.8 | 1252.5 | 49.4 | 0.2 | 3 small + 8 large | 11 | 0.00 | 39.0% |
+| Farthest-first + secondary trips | 1871.5 | 1489.1 | 57.8 | 0.2 | 4 small + 6 large | 15 | 0.00 | 44.8% |
+| Farthest-first + local search | 1445.7 | 1155.3 | 47.7 | 0.7 | 4 small + 5 large | 11 | 0.04 | 11.8% |
+| Clarke-Wright savings | 1433.9 | 1030.7 | 44.8 | 2.0 | 3 small + 7 large | 10 | 0.01 | 10.9% |
+| Savings + local search | 1361.7 | 1032.7 | 44.5 | 1.6 | 4 small + 6 large | 10 | 0.03 | 5.3% |
+| Genetic algorithm (split + education) | 1301.3 | 1050.9 | 45.6 | 1.9 | 4 small + 5 large | 10 | 19.13 | 0.6% |
+| ALNS | 1292.9 | 1035.6 | 43.4 | 0.2 | 4 small + 5 large | 10 | 14.81 | 0.0% |

@@ -17,8 +17,10 @@ any differently from a plain capacity-and-hours check):
 * **Time windows** on the instance (``Instance.windows``). A truck that
   arrives early waits; starting service after a store's latest time is not
   allowed; the truck leaves the warehouse no earlier than it opens and must
-  be back before it closes. All timing goes through one simulator,
-  :func:`simulate` (and :func:`trip_times`, which records the details).
+  be back before it closes. A truck leaves as late as its windows allow
+  (:func:`truck_departure`), which also gives it the shortest shift. All
+  timing goes through one simulator, :func:`simulate` (and
+  :func:`trip_times`, which records the details).
 * **Mixed truck sizes** on the fleet (``Fleet.types``). A trip may carry up to
   the largest type's capacity, and is priced at the per-km rate of the
   smallest type that can carry it (:func:`trip_cost`). After solving,
@@ -337,23 +339,73 @@ def opening(inst: Instance) -> tuple[float, float]:
     return inst.windows[0]
 
 
-def first_departure(inst: Instance, trip: Trip) -> float:
-    """A truck's first trip leaves as late as it can without waiting at its
-    first store: max(open, earliest at the first store - drive there)."""
+def _latest_departure(inst: Instance, fleet: Fleet, trips: list[Trip]) -> float:
+    """Latest time a truck can leave and still meet every ``latest`` bound.
+
+    One backward pass: the truck must be back by closing time, so it must
+    start service at the last store by close - drive home - service, and so
+    on back to the first store, through every trip (with ``reload_min``
+    between trips). Waiting is ignored here because it only ever helps a
+    late departure. This gives an upper bound, not a feasibility test: the
+    truck is feasible at all if and only if :func:`simulate` accepts it when
+    it leaves at max(open, this bound).
+    """
+    w, tm = inst.windows, inst.time
+    z = w[0][1]  # type: ignore[index]
+    for k, trip in enumerate(reversed(trips)):
+        if k:
+            z -= fleet.reload_min
+        nxt = 0
+        for s in reversed(trip):
+            z = min(w[s][1], z - tm[s][nxt] - fleet.service_min)  # type: ignore[index]
+            nxt = s
+        z -= tm[0][trip[0]]
+    return z
+
+
+def truck_departure(inst: Instance, fleet: Fleet, truck: Truck) -> float:
+    """When a truck leaves for its first trip: as late as it can while every
+    window on every one of its trips can still be kept, but not before the
+    warehouse opens.
+
+    With hard windows, return time minus departure time never grows when the
+    truck leaves later (arriving later only cuts waiting), so this latest
+    departure also gives the shortest shift. Every part of the package that
+    times a truck day (packing, the checker, the sweep, the GA split) uses
+    this one rule. Without windows the truck leaves at 0.
+    """
     open_ = opening(inst)[0]
-    if not trip or inst.windows is None:
+    trips = [t for t in truck if t]
+    if inst.windows is None or not trips:
         return open_
-    s = trip[0]
-    return max(open_, inst.windows[s][0] - inst.time[0][s])
+    return max(open_, _latest_departure(inst, fleet, trips))
+
+
+def first_departure(inst: Instance, fleet: Fleet, trip: Trip) -> float:
+    """Departure of a trip run as a truck's only trip (see :func:`truck_departure`)."""
+    return truck_departure(inst, fleet, [trip])
+
+
+def truck_span(inst: Instance, fleet: Fleet, truck: Truck) -> tuple[float, float] | None:
+    """(departure, last return) of a truck day, or None if a window or the
+    warehouse's closing time is broken. The truck leaves at
+    :func:`truck_departure` and each later trip leaves on return plus reload.
+    """
+    depart = truck_departure(inst, fleet, truck)
+    t: float | None = None
+    for trip in truck:
+        if not trip:
+            continue
+        t = simulate(inst, fleet, trip, depart if t is None else t + fleet.reload_min)
+        if t is None:
+            return None
+    return depart, depart if t is None else t
 
 
 def trip_span(inst: Instance, fleet: Fleet, trip: Trip) -> tuple[float, float] | None:
-    """(departure, return) of a trip run as a truck's first trip, or None if
-    it breaks a window. Leaving earlier never makes a trip arrive later, so
-    if this fails, the trip fails at any departure time."""
-    depart = first_departure(inst, trip)
-    end = simulate(inst, fleet, trip, depart)
-    return None if end is None else (depart, end)
+    """(departure, return) of a trip run as a truck's only trip, or None if no
+    departure time keeps every window."""
+    return truck_span(inst, fleet, [trip])
 
 
 def trip_fits_time(inst: Instance, fleet: Fleet, trip: Trip) -> bool:
@@ -365,41 +417,23 @@ def trip_fits_time(inst: Instance, fleet: Fleet, trip: Trip) -> bool:
 
 
 def latest_start(inst: Instance, fleet: Fleet, trip: Trip) -> float:
-    """Latest departure at which the trip still keeps every window.
-
-    Found by bisection on :func:`simulate`, which is valid because a later
-    departure never arrives earlier. Infinite with no windows. Used only to
-    order trips when packing them into trucks.
-    """
-    if inst.windows is None:
+    """Latest departure bound of one trip (see :func:`_latest_departure`);
+    infinite with no windows. Used to order trips when packing them."""
+    if inst.windows is None or not trip:
         return math.inf
-    lo = first_departure(inst, trip)
-    if simulate(inst, fleet, trip, lo) is None:
-        return -math.inf
-    hi = opening(inst)[1]
-    if simulate(inst, fleet, trip, hi) is not None:
-        return hi
-    for _ in range(50):
-        if hi - lo < 1e-6:
-            break
-        mid = (lo + hi) / 2
-        if simulate(inst, fleet, trip, mid) is None:
-            hi = mid
-        else:
-            lo = mid
-    return lo
+    return _latest_departure(inst, fleet, [trip])
 
 
 def truck_times(inst: Instance, fleet: Fleet, truck: Truck) -> list[TripTimes]:
     """Times for each non-empty trip of a truck, in order. The first trip
-    leaves at :func:`first_departure`; each later one leaves when the truck
+    leaves at :func:`truck_departure`; each later one leaves when the truck
     is back plus ``reload_min``."""
     out: list[TripTimes] = []
     t = None
     for trip in truck:
         if not trip:
             continue
-        start = first_departure(inst, trip) if t is None else t + fleet.reload_min
+        start = truck_departure(inst, fleet, truck) if t is None else t + fleet.reload_min
         tt = trip_times(inst, fleet, trip, start)
         out.append(tt)
         t = tt.end
@@ -484,14 +518,14 @@ def pack_trips(inst: Instance, fleet: Fleet, trips: list[Trip]) -> Plan:
 def _pack_timed(inst: Instance, fleet: Fleet, trips: list[Trip]) -> Plan:
     """Packing with windows and/or truck types.
 
-    Trips are taken in order of their latest feasible departure, earliest
-    first (with no windows every trip ties, and the order falls back to
-    longest first, as in the plain packing). A trip goes at the end of the
-    first truck where it still fits: the truck's type can carry it, and,
-    leaving when the truck is back plus ``reload_min``, :func:`simulate`
-    keeps every window and the whole shift stays within the limit. Otherwise
-    a new truck opens, of the smallest type that can carry the trip and still
-    has trucks left. A trip that does not fit any truck goes alone, as before.
+    Trips are taken in order of their latest departure, earliest first (with
+    no windows every trip ties, and the order falls back to longest first, as
+    in the plain packing). A trip goes at the end of the first truck where it
+    still fits: the truck's type can carry it, and the truck day with the
+    trip added, timed by :func:`truck_span`, keeps every window and stays
+    within the shift. Otherwise a new truck opens, of the smallest type that
+    can carry the trip and still has trucks left. A trip that does not fit
+    any truck goes alone, as before.
     """
     trips = [t for t in trips if t]
     loads = [trip_load(inst, t) for t in trips]
@@ -500,29 +534,21 @@ def _pack_timed(inst: Instance, fleet: Fleet, trips: list[Trip]) -> Plan:
     order = sorted(range(len(trips)), key=lambda i: (latest[i], -durations[i], trips[i]))
     trucks: list[Truck] = []
     caps: list[int] = []
-    depart: list[float] = []
-    end: list[float] = []
     used: dict[str, int] = {}
     for i in order:
         trip = trips[i]
         for k in range(len(trucks)):
             if loads[i] > caps[k]:
                 continue
-            back = simulate(inst, fleet, trip, end[k] + fleet.reload_min)
-            if back is not None and back - depart[k] <= fleet.max_min + EPS:
+            span = truck_span(inst, fleet, trucks[k] + [trip])
+            if span is not None and span[1] - span[0] <= fleet.max_min + EPS:
                 trucks[k].append(trip)
-                end[k] = back
                 break
         else:
             t = fleet.type_for_load(loads[i], used)
             used[t.name] = used.get(t.name, 0) + 1
-            start = first_departure(inst, trip)
-            back = simulate(inst, fleet, trip, start)
             trucks.append([trip])
             caps.append(t.capacity)
-            depart.append(start)
-            # A trip that breaks a window still gets a truck; nothing else joins it.
-            end.append(back if back is not None else math.inf)
     return trucks
 
 
@@ -576,7 +602,7 @@ def check(inst: Instance, fleet: Fleet, plan: Plan) -> Report:
     count within the fleet size if one is set.
 
     With time windows each truck's trips are simulated in order (first trip
-    leaves at :func:`first_departure`, later ones on return plus reload) and
+    leaves at :func:`truck_departure`, later ones on return plus reload) and
     every late service start or late return is reported. With truck types,
     trucks get types from :func:`assign_types`; a trip heavier than its
     truck's type, and more trucks of a type than its count, are reported.

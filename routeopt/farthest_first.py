@@ -24,11 +24,11 @@ a truck would otherwise waste.
 first nearest store that does not fit. ``strict=False`` is a small variant
 that skips that store and tries the next-nearest one that fits.
 
-With **time windows**, "fits" also means the next store's window is kept at
-the time the truck would really get there, and the truck can still get back
-before the warehouse closes and within its shift. The first trip leaves as
-late as it can without waiting at its first store; a secondary trip leaves
-when the truck is back, plus the reload time.
+With **time windows**, "fits" also means the truck's whole day, with the
+candidate added, still keeps every window and the shift, timed the way the
+checker times it: the truck leaves as late as its windows allow
+(:func:`routeopt.evaluate.truck_departure`) and a secondary trip leaves when
+the truck is back, plus the reload time.
 
 With **mixed truck sizes**, each new truck is the largest type that still has
 trucks left, so the sweep can fill it; :func:`routeopt.evaluate.assign_types`
@@ -46,10 +46,9 @@ from .evaluate import (
     Plan,
     Trip,
     TruckType,
-    first_departure,
-    simulate,
     trip_fits_time,
     trip_minutes,
+    truck_span,
 )
 from .instance import Instance
 
@@ -107,40 +106,33 @@ def _build_timed_trip(
     fleet: Fleet,
     start: int,
     unserved: set[int],
-    depart: float,
-    shift_end: float,
+    before: list[Trip],
     key: list[list[float]],
     strict: bool,
     capacity: int,
-    alone_too: bool = False,
-) -> tuple[Trip, float]:
+) -> Trip:
     """Time-window version of :func:`_build_trip`.
 
-    The truck leaves at ``depart`` and must be back by ``shift_end``. Every
-    candidate is checked with :func:`simulate` on the trip as it would be,
-    so windows are judged at the real arrival time. Returns (trip, return
-    time); the trip is empty if ``start`` does not fit.
+    ``before`` holds the truck's earlier trips. Every candidate is checked
+    on the whole truck day with :func:`routeopt.evaluate.truck_span`, so
+    windows are judged at the real arrival times. Empty if ``start`` does
+    not fit.
 
-    ``alone_too`` (used for secondary trips) also requires the trip to fit
-    as a truck's first trip, the rule the other solvers and the packing use.
-    It rarely binds, but without it a trip that only works late in the day
-    could not be handed on to local search or ALNS.
+    A secondary trip must also fit as a truck's only trip, the rule the
+    other solvers and the packing use. It rarely binds, but without it a
+    trip that only works late in the day could not be handed on to local
+    search or ALNS.
     """
     dem = inst.demand
 
-    def back_if_fits(trip: Trip) -> float | None:
-        end = simulate(inst, fleet, trip, depart)
-        if end is None or end > shift_end + EPS:
-            return None
-        if alone_too and not trip_fits_time(inst, fleet, trip):
-            return None
-        return end
+    def fits(trip: Trip) -> bool:
+        span = truck_span(inst, fleet, before + [trip])
+        if span is None or span[1] - span[0] > fleet.max_min + EPS:
+            return False
+        return not before or trip_fits_time(inst, fleet, trip)
 
-    if dem[start] > capacity:
-        return [], depart
-    end = back_if_fits([start])
-    if end is None:
-        return [], depart
+    if dem[start] > capacity or not fits([start]):
+        return []
     trip = [start]
     unserved.discard(start)
     load = dem[start]
@@ -151,11 +143,8 @@ def _build_timed_trip(
             candidates = candidates[:1]
         nxt = None
         for j in candidates:
-            if load + dem[j] > capacity:
-                continue
-            e = back_if_fits(trip + [j])
-            if e is not None:
-                nxt, end = j, e
+            if load + dem[j] <= capacity and fits(trip + [j]):
+                nxt = j
                 break
         if nxt is None:
             break
@@ -163,7 +152,7 @@ def _build_timed_trip(
         trip.append(nxt)
         unserved.discard(nxt)
         cur = nxt
-    return trip, end
+    return trip
 
 
 def _next_type(fleet: Fleet, used: dict[str, int], n_trucks: int) -> TruckType | None:
@@ -200,11 +189,7 @@ def solve(
         if inst.windows is None:
             trip = _build_trip(inst, fleet, far, unserved, fleet.max_min, key, strict, cap)
         else:
-            depart = first_departure(inst, [far])
-            shift_end = depart + fleet.max_min
-            trip, end = _build_timed_trip(
-                inst, fleet, far, unserved, depart, shift_end, key, strict, cap
-            )
+            trip = _build_timed_trip(inst, fleet, far, unserved, [], key, strict, cap)
         if not trip:
             if cap < fleet.max_capacity:
                 break  # the bigger trucks are used up; leave the rest unserved
@@ -224,22 +209,10 @@ def solve(
         else:
             while multi_trip and unserved:
                 near = min(unserved, key=lambda s: (key[0][s], s))
-                nxt, nxt_end = _build_timed_trip(
-                    inst,
-                    fleet,
-                    near,
-                    unserved,
-                    end + fleet.reload_min,
-                    shift_end,
-                    key,
-                    strict,
-                    cap,
-                    alone_too=True,
-                )
+                nxt = _build_timed_trip(inst, fleet, near, unserved, truck, key, strict, cap)
                 if not nxt:
                     break
                 truck.append(nxt)
-                end = nxt_end
         plan.append(truck)
     return SweepResult(plan=plan, unserved=sorted(unserved))
 
