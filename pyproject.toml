@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "delivery-route-optimizer"
-version = "1.0.0"
+version = "1.1.0"
 description = "Warehouse-to-store delivery routing: a farthest-first sweep with secondary trips, plus savings, local search, a genetic algorithm and ALNS."
 readme = "README.md"
 license = "MIT"

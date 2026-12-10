@@ -88,7 +88,7 @@ strictly, because nearest-neighbour can drift inwards.
 | Local search | [`local_search.py`](routeopt/local_search.py) | 2-opt and Or-opt inside a trip, relocate and swap between trips. Cleans up any start solution. |
 | Genetic algorithm | [`ga.py`](routeopt/ga.py) | A chromosome is one long "giant tour" of all stores. An optimal split cuts it into feasible trips, so every child is feasible. OX crossover, swap and inversion mutation, tournament selection, elitism. Seeded with the farthest-first solution. Local search on some children (education). |
 | ALNS | [`alns.py`](routeopt/alns.py) | Remove 10-30% of stores and put them back better, thousands of times. Three ways to remove (random, worst, related), two ways to insert (greedy, regret-2). Simulated annealing decides what to keep. Operators that work get picked more often. |
-| Checker | [`evaluate.py`](routeopt/evaluate.py) | Capacity, hours, every store exactly once, fleet size. Every result in this README passed it. |
+| Checker | [`evaluate.py`](routeopt/evaluate.py) | Capacity, hours, every store exactly once, fleet size, and (when used) time windows and truck types. Every result in this README passed it. |
 
 The solvers other than the sweep work on trips. To turn trips into truck shifts I
 pack them with first-fit decreasing on trip time, so a truck can still do several
@@ -184,6 +184,54 @@ What I take from this, honestly:
 
 One colour per truck. Solid line = first trip, dashed = secondary trips.
 
+## Time windows and mixed truck sizes
+
+Two things real deliveries have that the basic problem does not. Both are optional.
+Without them every method gives exactly the 1.0.0 answers.
+
+**Time windows.** Some stores can only take a delivery in a slot, say 9 to 11. A
+truck that arrives early waits. A truck that would arrive after the slot closes
+cannot go there. The warehouse has opening hours too: a truck leaves no earlier than
+it opens and must be back before it closes. Waiting counts as shift time. In JSON,
+`windows` is a list of `[earliest, latest]` service start times in minutes from the
+start of the day, warehouse first.
+
+**Mixed truck sizes.** Small vans and big trucks. Each type has a capacity, an
+optional count, a fixed cost per truck used, and a cost per km. A trip can be as big
+as the largest truck. After solving, each truck gets the smallest type that can carry
+its heaviest trip, while that type still has trucks left.
+
+```bash
+# 40% of stores get a 2-4 h morning or afternoon slot
+python -m routeopt generate --stores 20 --seed 4 --windows 0.4 --out inst.json
+
+# up to 6 small trucks (40 units, 0.8 per km), any number of large ones (80 units,
+# 50 fixed + 1.2 per km); format is name:capacity:count:fixed_cost:cost_per_km
+python -m routeopt solve --instance inst.json --method savings-ls --reload-min 20 \
+    --truck-types "small:40:6:0:0.8,large:80::50:1.2"
+```
+
+```
+truck 1 (small) trip 1: W -> 3 -> 16 -> 19 -> 7 -> 14 -> W  [leave 0, back 299 min]
+truck 2 (large) trip 1: W -> 10 -> 1 -> 12 -> 13 -> 5 -> 11 -> 15 -> 6 -> 8 -> 17 -> W  [leave 0, back 378 min]
+truck 3 (small) trip 1: W -> 18 -> 9 -> 20 -> 4 -> 2 -> W  [leave 142, back 419 min]
+
+{"km": 308.0, "hours": 15.9, "trucks": 3, "trips": 3, "feasible": true, "cost": 335.5, "types": {"small": 2, "large": 1}, "wait_h": 3.8}
+```
+
+Truck 3 leaves at 142 minutes because its first store's slot opens at 173. `check`
+takes the same `--truck-types` and reports late stores, late returns, overloaded
+trucks and too many trucks of a type, in plain words.
+
+How the methods handle this: they build trips that each fit capacity, windows and the
+shift on their own, then a packing step puts trips onto trucks only where the
+simulated times still work. That split is a simplification and it costs something;
+[docs/method.md](docs/method.md#7-time-windows-and-mixed-truck-sizes) says where.
+The extra scenario in [docs/results.md](docs/results.md) runs all methods on 80
+stores with slots at 40% of them and two truck sizes. ALNS and the GA come out
+cheapest there too, within 1% of each other. Savings plus local search is 5% behind,
+the sweep with secondary trips 45%.
+
 ## Key concepts
 
 Capacitated VRP · multi-trip VRP · distance-matrix precomputation · nearest-neighbour
@@ -212,6 +260,9 @@ python -m routeopt generate --stores 60 --seed 3 --asymmetric 0.15 --out inst.js
 python -m routeopt solve --instance inst.json --method ga --out plan.json
 python -m routeopt check --instance inst.json --plan plan.json
 
+# delivery slots and two truck sizes (see "Time windows and mixed truck sizes")
+python -m routeopt solve --stores 40 --windows 0.4 --truck-types "small:40:6:0:0.8,large:80::50:1.2"
+
 # the full benchmark (about a minute), with plots if matplotlib is installed
 python -m routeopt benchmark --out docs/results.md --plots docs/img
 ```
@@ -220,20 +271,21 @@ The package itself uses only the Python standard library. matplotlib is optional
 only used for plots. `pip install -e .` also gives a `routeopt` command.
 
 To use real data, write a JSON file with `demand` (warehouse first, 0), `dist_km` and
-`time_min` (full square tables) and pass it with `--instance`.
+`time_min` (full square tables) and pass it with `--instance`. Add `windows` for
+delivery slots if you have them.
 
 ## Layout
 
 ```
 routeopt/
   instance.py        synthetic stores, km/minute matrices, JSON load/save, tiny example
-  evaluate.py        fleet rules, feasibility checker, cost, trip packing
+  evaluate.py        fleet rules, truck types, time-window simulator, checker, cost, packing
   farthest_first.py  the original sweep + secondary trips + cluster profile
   savings.py         Clarke-Wright
   local_search.py    2-opt, Or-opt, relocate, swap
   ga.py              giant tour, split, OX, mutations, GA loop
   alns.py            destroy / repair operators, SA acceptance, adaptive weights
-  benchmark.py       all methods on 30 / 80 / 150 stores, markdown table
+  benchmark.py       all methods on 30 / 80 / 150 stores + a windows/mixed-fleet scenario
   plot.py            optional route plots (matplotlib)
   cli.py             python -m routeopt generate | solve | check | benchmark
 tests/               pytest, one file per module
@@ -244,15 +296,20 @@ docs/img/            route plots
 
 ## Limits and next steps
 
-- **Objective is km only.** Trucks are counted, not priced. A real cost would add a
-  fixed cost per truck and pay per hour. That changes which plan wins, as the
+- **Objective is mostly km.** With mixed truck sizes the solvers minimise km x the
+  per-km rate of the truck that fits each trip. Fixed costs per truck and pay per hour
+  are reported, not optimised. That can change which plan wins, as the
   secondary-trip rows show.
 - **Fleet size.** Only the sweep respects a fixed number of trucks while it builds.
   The other methods assume enough trucks; the checker will flag a plan that needs too
   many.
-- **No time windows (VRPTW).** Real stores have receiving hours. This is the most
-  useful next step.
-- **One truck type.** A heterogeneous fleet (small vans, big trucks) is not modelled.
+- **Time windows are handled trip by trip.** Trips are built to fit their windows on
+  their own and then packed onto trucks. Nothing plans which trips should share a truck
+  around the slots, so the packing can need more trucks than a joint method would.
+  Details in [docs/method.md](docs/method.md#7-time-windows-and-mixed-truck-sizes).
+- **Truck types are assigned greedily.** Each truck gets the smallest type that fits
+  and still has trucks left. That always stays within the counts if any assignment
+  can, but it is not guaranteed to be the cheapest assignment.
 - **Static travel times.** No live traffic or time-of-day speeds.
 - **Pure Python.** Fine up to a few hundred stores. Beyond that you want a compiled
   solver. OR-Tools (an open-source solver suite) is a good free alternative with capacity and time

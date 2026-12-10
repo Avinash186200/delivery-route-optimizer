@@ -13,6 +13,7 @@ inline. Parameter values (temperatures, scores, probabilities) are the defaults 
   - a truck's shift must be within the hours limit. Shift = drive minutes + service minutes per store, summed over its trips, plus an optional reload stop between trips;
   - every store is served exactly once.
 - Objective: total km. Trucks, trips and hours are reported next to it.
+- Optional since 1.1.0: store time windows and mixed truck sizes, in section 7.
 
 ### Where the matrices come from
 
@@ -105,6 +106,106 @@ first-fit-decreasing bin packing on trip minutes (`evaluate.pack_trips`).
 
 2-opt and Or-opt inside a trip; relocate and swap between trips. First improvement,
 repeated until nothing helps. Every move is checked for capacity and the shift limit.
+
+## 7. Time windows and mixed truck sizes
+
+Both are off by default. With no windows and no truck types every code path is the
+1.0.0 one, and the benchmark tables reproduce to the last digit (pinned in tests).
+
+### Time windows: the model
+
+- `Instance.windows[i] = (earliest, latest)` is when service may *start* at node `i`,
+  in minutes from the start of the day. `windows[0]` is the warehouse's opening hours.
+- Windows are hard. Arriving early means waiting until `earliest`. Starting service
+  after `latest` is not allowed. A truck leaves no earlier than the warehouse opens
+  and must be back by the time it closes.
+- A truck's first trip leaves as late as it can without waiting at its first store:
+  `depart = max(open, earliest(first) - drive(warehouse, first))`. Each later trip
+  leaves when the truck is back, plus the reload time.
+- Shift = last return minus first departure, waiting included. It must fit `max_hours`.
+- All of this is in one function, `evaluate.simulate(inst, fleet, trip, start)`, which
+  returns the return time or None. `trip_times` is the same walk with the details
+  recorded, for the checker. No solver has its own copy of the timing rules.
+
+Hand-checked on the tiny instance (minutes = 2 x km, 5 min service), all in
+`tests/test_windows.py`:
+
+| Case | Trace | Result |
+|---|---|---|
+| Waiting | leave 0, store 1 at 24, leave 29, store 2 at 43, slot opens 100: wait 57, leave 105, back 141 | back 141 |
+| Late | same trip, but store 2 closes at 40: reached at 43 | infeasible |
+| Warehouse close | the waiting trip with the warehouse closing at 140 | back 141 > 140, infeasible |
+| Delayed departure | trip [2, 1], store 2 opens at 100 and is 36 min away | leave 64, back 148, no waiting |
+| Second trip | [4] back at 41, reload 30, leave 71, store 1 at 95, opens 110 | wait 15, back 139, shift 139 |
+
+### Time windows: split, then pack
+
+The trip-level solvers (savings, local search, the GA split, ALNS) work on trips, not
+trucks. With windows they treat a trip as feasible if it fits capacity, every window
+and the shift when it runs as a truck's first trip. Leaving earlier never makes a trip
+arrive later (waiting is allowed and travel times are fixed), so this is the most
+generous test a trip can get.
+
+The packing step (`pack_trips`) then puts trips onto trucks. It takes trips in order of
+their latest feasible departure, earliest first, and puts each at the end of the first
+truck where the simulated times still work: the truck leaves on return plus reload,
+every window holds, and the whole shift fits. Otherwise it opens a new truck. A trip
+always fits alone, because that is how it was judged. With no windows every trip ties
+on latest departure and the order is longest first, the same as the 1.0.0 packing.
+
+This decomposition is a simplification, and it has costs:
+
+- **No joint optimisation.** The solvers do not see how trips fit together on a truck.
+  A trip that only works in the morning competes with every other morning trip for
+  trucks, and the solvers never trade a few km for a better fit. In the benchmark
+  scenario savings gives 10 trips on 10 trucks: no truck manages a second trip.
+- **The GA split is optimal for trips, not trucks.** Split still finds the cheapest cut
+  of a giant tour into trips that each fit on their own (tested against all cuts), but
+  that is not the cheapest set of truck days.
+- **Packing is greedy.** First fit in latest-departure order. It never reorders the
+  trips already on a truck, and never delays a departure to save waiting.
+- **Waiting is reported, not minimised.** No objective counts it.
+
+A fuller method would carry truck start times inside the search (time-window
+multi-trip VRP). That is a larger change than this release.
+
+The farthest-first sweep is different: it builds whole truck days, so it checks every
+nearest-neighbour candidate at its real arrival time. One extra rule: a secondary trip
+must also fit as a first trip. It rarely binds, but without it a trip that only works
+late in the day could not be handed to local search or ALNS, which judge trips that way.
+
+### Mixed truck sizes
+
+- `TruckType(name, capacity, count=None, fixed_cost=0, cost_per_km=1)` and
+  `Fleet.types`. Empty means one implicit type built from `capacity`, so cost = km.
+- Counts: each type's `count` limits that type; `num_trucks`, if set, limits the
+  total. `max_hours`, `service_min` and `reload_min` are shared by all types.
+- A trip may carry up to the largest type's capacity. Its cost is km x the per-km rate
+  of the smallest type that can carry it (`trip_cost`). When all types have the same
+  rate, cost is a multiple of km, so the solvers keep optimising km and local search
+  keeps its O(1) km deltas. When rates differ:
+  - savings only joins two trips if the joined trip costs less;
+  - relocate and swap screen a move with the O(1) km delta times the new rates, then
+    recompute both trips' cost in full before accepting it;
+  - the GA split weighs each arc by trip cost;
+  - ALNS scores insertions and acceptance by trip cost.
+- Fixed costs are per truck, so they only appear once trips are on trucks. The
+  trip-level solvers do not see them. They are in the reported cost.
+- `assign_types` gives each truck a type: trucks in order of their heaviest trip,
+  biggest first, each gets the smallest type that can carry that trip and still has
+  trucks left. A truck that fits a type also fits every bigger type, so the sets of
+  allowed types are nested, and serving the most constrained truck first with the
+  smallest allowed type finds an assignment within the counts whenever one exists
+  (tested against brute force). It is not always the *cheapest* assignment: two
+  trucks with the same heaviest trip but different km tie, and the tie is broken by
+  position, not by which one would save more on the cheaper rate.
+- `pack_trips` opens each new truck as the smallest type that fits the trip and still
+  has trucks left, so its choices agree with `assign_types`. The sweep cannot know a
+  truck's load in advance, so it opens the largest type with trucks left and lets
+  `assign_types` give lightly loaded trucks a smaller type afterwards.
+- `check` reports a trip heavier than its truck's type, more trucks of a type than its
+  count, and the total against `num_trucks`. The report gains `cost` and trucks per
+  type; with the default fleet `as_row()` is unchanged.
 
 ## References
 

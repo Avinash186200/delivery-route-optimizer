@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.1.0 - 2026-12-10
+
+- Time windows: optional `Instance.windows` with (earliest, latest) service start per
+  store and the warehouse's opening hours. Early trucks wait; late service and late
+  returns are infeasible; waiting counts as shift time. One simulator
+  (`evaluate.simulate`) does all the timing. Saved as an optional `windows` key in the
+  instance JSON; older files still load.
+- `generate(..., windows=0.4)` gives that share of stores a 2-4 h morning or afternoon
+  slot, from a separate random generator so the stores themselves do not change.
+- Mixed truck sizes: `TruckType` (capacity, count, fixed cost, cost per km) and
+  `Fleet.types`. `trip_cost` prices a trip at the rate of the smallest type that can
+  carry it; `assign_types` gives every truck a type within the counts.
+- Every solver supports both: the sweep checks windows at real arrival times; savings,
+  local search, the GA split and ALNS build trips that fit on their own and optimise
+  trip cost when per-km rates differ; packing simulates each truck's day.
+- The checker reports late stores, late returns, waiting, loads over a truck's type
+  and per-type count overruns. The report gains cost and trucks per type.
+- CLI: `--windows` for generate and solve, `--truck-types` for solve, check and
+  benchmark. The benchmark adds an 80-store scenario with slots and two truck sizes
+  (`--no-scenario` skips it) and writes its file with LF line endings.
+- No change without windows or truck types: the 1.0.0 benchmark rows reproduce exactly
+  and are pinned in tests.
+
 ## 1.0.0 - 2026-12-10
 
 - Synthetic instance generator: seeded store coordinates and demands around one
