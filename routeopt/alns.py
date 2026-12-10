@@ -1,0 +1,292 @@
+"""Adaptive Large Neighbourhood Search (Ropke and Pisinger, 2006), simplified.
+
+Each iteration destroys part of the current solution (removes some stores)
+and repairs it (puts them back). The operators:
+
+* destroy: **random** (any stores), **worst** (stores that cost the most
+  km where they sit), **related / Shaw** (stores close to each other and
+  with similar demand, so they can be re-arranged together);
+* repair: **greedy** (always insert the store with the cheapest insertion),
+  **regret-2** (insert first the store that would lose most if its best
+  trip were taken away).
+
+Acceptance is **simulated annealing**: better solutions are always taken,
+worse ones with probability ``exp(-delta / T)``, and ``T`` cools
+geometrically. Operator choice is a roulette wheel with **adaptive
+weights**: an operator pair earns points when it finds a new best, an
+improvement, or an accepted worse solution, and every segment the weights
+move towards the points earned.
+
+Insertions keep each trip within capacity and the shift limit, using O(1)
+updates of each trip's load and minutes. Trips are packed into trucks at the
+end.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from dataclasses import dataclass, field, replace
+
+from . import farthest_first, local_search
+from .evaluate import EPS, Fleet, Plan, Trip, pack_trips, trip_km, trip_load, trip_minutes
+from .instance import Instance
+
+
+@dataclass
+class ALNSResult:
+    trips: list[Trip]
+    km: float
+    history: list[float] = field(default_factory=list)
+    weights: dict[str, float] = field(default_factory=dict)
+
+    def plan(self, inst: Instance, fleet: Fleet) -> Plan:
+        return pack_trips(inst, fleet, self.trips)
+
+
+# ----------------------------------------------------------------- destroy
+
+
+def destroy_random(inst: Instance, trips: list[Trip], q: int, rng: random.Random) -> list[int]:
+    stores = [s for t in trips for s in t]
+    return rng.sample(stores, min(q, len(stores)))
+
+
+def destroy_worst(
+    inst: Instance, trips: list[Trip], q: int, rng: random.Random, p: float = 3.0
+) -> list[int]:
+    d = inst.dist
+    work = [list(t) for t in trips]
+    removed: list[int] = []
+    while len(removed) < q:
+        gains = []
+        for trip in work:
+            for k, u in enumerate(trip):
+                a = trip[k - 1] if k > 0 else 0
+                b = trip[k + 1] if k + 1 < len(trip) else 0
+                gains.append((d[a][u] + d[u][b] - d[a][b], u))
+        if not gains:
+            break
+        gains.sort(key=lambda x: (-x[0], x[1]))
+        u = gains[int(len(gains) * rng.random() ** p)][1]
+        removed.append(u)
+        for trip in work:
+            if u in trip:
+                trip.remove(u)
+                break
+    return removed
+
+
+def destroy_related(
+    inst: Instance, trips: list[Trip], q: int, rng: random.Random, p: float = 6.0
+) -> list[int]:
+    d, dem = inst.dist, inst.demand
+    stores = [s for t in trips for s in t]
+    if not stores:
+        return []
+    max_d = max(max(row) for row in d) or 1.0
+    max_q = max(dem) or 1
+
+    def rel(i: int, j: int) -> float:
+        return d[i][j] / max_d + abs(dem[i] - dem[j]) / max_q
+
+    removed = [rng.choice(stores)]
+    left = [s for s in stores if s != removed[0]]
+    while len(removed) < q and left:
+        r = rng.choice(removed)
+        left.sort(key=lambda s: (rel(r, s), s))
+        u = left.pop(int(len(left) * rng.random() ** p))
+        removed.append(u)
+    return removed
+
+
+# ------------------------------------------------------------------ repair
+
+
+class _State:
+    """Trips plus cached loads and minutes for O(1) insertion checks."""
+
+    def __init__(self, inst: Instance, fleet: Fleet, trips: list[Trip]):
+        self.inst, self.fleet = inst, fleet
+        self.trips = [list(t) for t in trips if t]
+        self.loads = [trip_load(inst, t) for t in self.trips]
+        self.mins = [trip_minutes(inst, fleet, t) for t in self.trips]
+
+    def best_in(self, u: int, r: int) -> tuple[float, int] | None:
+        """Cheapest feasible (km delta, position) for store u in trip r."""
+        inst, fleet = self.inst, self.fleet
+        if self.loads[r] + inst.demand[u] > fleet.capacity:
+            return None
+        d, t = inst.dist, inst.time
+        trip = self.trips[r]
+        best = None
+        for k in range(len(trip) + 1):
+            x = trip[k - 1] if k > 0 else 0
+            y = trip[k] if k < len(trip) else 0
+            delta = d[x][u] + d[u][y] - d[x][y]
+            if best is not None and delta >= best[0]:
+                continue
+            new_min = self.mins[r] + t[x][u] + t[u][y] - t[x][y] + fleet.service_min
+            if new_min <= fleet.max_min + EPS:
+                best = (delta, k)
+        return best
+
+    def new_trip_cost(self, u: int) -> float:
+        return self.inst.dist[0][u] + self.inst.dist[u][0]
+
+    def insert(self, u: int, r: int, k: int) -> None:
+        if r == len(self.trips):
+            self.trips.append([u])
+            self.loads.append(self.inst.demand[u])
+            self.mins.append(trip_minutes(self.inst, self.fleet, [u]))
+            return
+        self.trips[r].insert(k, u)
+        self.loads[r] += self.inst.demand[u]
+        self.mins[r] = trip_minutes(self.inst, self.fleet, self.trips[r])
+
+
+def _repair(state: _State, removed: list[int], regret: bool, rng: random.Random) -> None:
+    # options[u][r] = (delta, pos) for each existing trip r where u fits
+    options: dict[int, dict[int, tuple[float, int]]] = {}
+    for u in removed:
+        options[u] = {}
+        for r in range(len(state.trips)):
+            b = state.best_in(u, r)
+            if b is not None:
+                options[u][r] = b
+    pending = list(removed)
+    rng.shuffle(pending)
+    while pending:
+        choice = None  # (score, tiebreak, u, r, pos)
+        for u in pending:
+            ranked = sorted((v[0], r, v[1]) for r, v in options[u].items())
+            ranked.append((state.new_trip_cost(u), len(state.trips), 0))
+            ranked.sort()
+            best_cost, r, pos = ranked[0]
+            if regret:
+                second = ranked[1][0] if len(ranked) > 1 else best_cost + 1e6
+                score = -(second - best_cost)  # larger regret first
+            else:
+                score = best_cost
+            cand = (score, best_cost, u, r, pos)
+            if choice is None or cand[:3] < choice[:3]:
+                choice = cand
+        _, _, u, r, pos = choice  # type: ignore[misc]
+        state.insert(u, r, pos)
+        pending.remove(u)
+        del options[u]
+        for v in pending:
+            b = state.best_in(v, r)
+            if b is None:
+                options[v].pop(r, None)
+            else:
+                options[v][r] = b  # r may be a trip that was just opened
+
+
+def repair_greedy(state: _State, removed: list[int], rng: random.Random) -> None:
+    _repair(state, removed, regret=False, rng=rng)
+
+
+def repair_regret2(state: _State, removed: list[int], rng: random.Random) -> None:
+    _repair(state, removed, regret=True, rng=rng)
+
+
+DESTROY = {"random": destroy_random, "worst": destroy_worst, "related": destroy_related}
+REPAIR = {"greedy": repair_greedy, "regret2": repair_regret2}
+
+
+def _roulette(weights: dict[str, float], rng: random.Random) -> str:
+    total = sum(weights.values())
+    x = rng.random() * total
+    for name, w in weights.items():
+        x -= w
+        if x <= 0:
+            return name
+    return name
+
+
+def solve(
+    inst: Instance,
+    fleet: Fleet,
+    iterations: int = 3000,
+    seed: int = 0,
+    remove_frac: tuple[float, float] = (0.1, 0.3),
+    max_remove: int = 40,
+    start_worse: float = 0.05,
+    end_temp_ratio: float = 0.001,
+    segment: int = 100,
+    reaction: float = 0.1,
+    scores: tuple[float, float, float] = (33.0, 9.0, 13.0),
+    polish: bool = True,
+    initial: list[Trip] | None = None,
+) -> ALNSResult:
+    """Run ALNS from ``initial`` trips (default: the farthest-first solution).
+
+    ``start_worse=0.05`` sets the starting temperature so that a solution
+    5% worse than the start is accepted with probability 0.5. ``polish``
+    runs local search on the best solution at the end.
+    """
+    rng = random.Random(seed)
+    if initial is None:
+        res = farthest_first.solve(inst, replace(fleet, num_trucks=None))
+        initial = [trip for truck in res.plan for trip in truck]
+    current = [list(t) for t in initial if t]
+    cur_km = sum(trip_km(inst, t) for t in current)
+    best, best_km = [list(t) for t in current], cur_km
+    n = inst.n_stores
+
+    temp = -start_worse * cur_km / math.log(0.5) if cur_km > 0 else 1.0
+    cool = end_temp_ratio ** (1.0 / max(1, iterations))
+    w_d = {k: 1.0 for k in DESTROY}
+    w_r = {k: 1.0 for k in REPAIR}
+    s_d = {k: 0.0 for k in DESTROY}
+    s_r = {k: 0.0 for k in REPAIR}
+    c_d = {k: 0 for k in DESTROY}
+    c_r = {k: 0 for k in REPAIR}
+    history = [best_km]
+    lo = max(1, int(remove_frac[0] * n))
+    hi = max(lo, min(max_remove, int(remove_frac[1] * n)))
+
+    for it in range(1, iterations + 1):
+        dn, rn = _roulette(w_d, rng), _roulette(w_r, rng)
+        q = rng.randint(lo, hi)
+        removed = DESTROY[dn](inst, current, q, rng)
+        gone = set(removed)
+        partial = [[s for s in t if s not in gone] for t in current]
+        state = _State(inst, fleet, partial)
+        REPAIR[rn](state, removed, rng)
+        cand = state.trips
+        cand_km = sum(trip_km(inst, t) for t in cand)
+
+        score = 0.0
+        if cand_km < best_km - 1e-9:
+            best, best_km = [list(t) for t in cand], cand_km
+            current, cur_km = cand, cand_km
+            score = scores[0]
+        elif cand_km < cur_km - 1e-9:
+            current, cur_km = cand, cand_km
+            score = scores[1]
+        elif rng.random() < math.exp(-(cand_km - cur_km) / max(temp, 1e-12)):
+            current, cur_km = cand, cand_km
+            score = scores[2]
+        s_d[dn] += score
+        s_r[rn] += score
+        c_d[dn] += 1
+        c_r[rn] += 1
+        temp *= cool
+
+        if it % segment == 0:
+            for w, s, c in ((w_d, s_d, c_d), (w_r, s_r, c_r)):
+                for k in w:
+                    if c[k]:
+                        w[k] = (1 - reaction) * w[k] + reaction * s[k] / c[k]
+                    w[k] = max(w[k], 0.05)
+                    s[k], c[k] = 0.0, 0
+        history.append(best_km)
+
+    if polish:
+        best = local_search.improve(inst, fleet, best)
+        best_km = sum(trip_km(inst, t) for t in best)
+    weights = {f"destroy:{k}": round(v, 3) for k, v in w_d.items()}
+    weights.update({f"repair:{k}": round(v, 3) for k, v in w_r.items()})
+    return ALNSResult(trips=best, km=best_km, history=history, weights=weights)
