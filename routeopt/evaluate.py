@@ -56,12 +56,19 @@ class TruckType:
     def __post_init__(self) -> None:
         if not self.name or not isinstance(self.name, str):
             raise ValueError("truck type needs a name")
-        if self.capacity <= 0:
-            raise ValueError(f"truck type {self.name}: capacity must be positive")
-        if self.count is not None and self.count < 1:
-            raise ValueError(f"truck type {self.name}: count must be >= 1 or None")
-        if self.fixed_cost < 0 or self.cost_per_km < 0:
-            raise ValueError(f"truck type {self.name}: costs must be >= 0")
+
+        def whole(x: object) -> bool:
+            return isinstance(x, int) and not isinstance(x, bool)
+
+        if not whole(self.capacity) or self.capacity <= 0:
+            raise ValueError(f"truck type {self.name}: capacity must be a positive integer")
+        if self.count is not None and (not whole(self.count) or self.count < 1):
+            raise ValueError(f"truck type {self.name}: count must be an integer >= 1 or None")
+        for cost in (self.fixed_cost, self.cost_per_km):
+            if isinstance(cost, bool) or not isinstance(cost, int | float):
+                raise ValueError(f"truck type {self.name}: costs must be numbers")
+            if not math.isfinite(cost) or cost < 0:
+                raise ValueError(f"truck type {self.name}: costs must be finite and >= 0")
 
 
 @dataclass(frozen=True)

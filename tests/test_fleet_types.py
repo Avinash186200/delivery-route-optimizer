@@ -38,6 +38,13 @@ def typed(*types, **kw):
         dict(name="x", capacity=10, count=0),
         dict(name="x", capacity=10, fixed_cost=-1),
         dict(name="x", capacity=10, cost_per_km=-0.1),
+        dict(name="x", capacity=True),
+        dict(name="x", capacity=40.5),
+        dict(name="x", capacity=10, count=2.5),
+        dict(name="x", capacity=10, count=True),
+        dict(name="x", capacity=10, fixed_cost=float("nan")),
+        dict(name="x", capacity=10, cost_per_km=float("inf")),
+        dict(name="x", capacity=10, fixed_cost="5"),
     ],
 )
 def test_truck_type_validation(kwargs):
