@@ -20,7 +20,9 @@ move towards the points earned.
 Insertions keep each trip within capacity and the shift limit. The
 feasibility check for one insertion is O(1) from each trip's cached load and
 minutes; after an insertion the changed trip is recomputed. Trips are packed
-into trucks at the end.
+into trucks at the end. After a destroy step, a trip that no longer fits on
+its own (possible with windows, or with travel times that break the triangle
+rule) is emptied and its stores are reinserted too.
 
 Simplification vs the paper: a candidate equal in km to the current solution
 counts as "accepted" and earns the third score.
@@ -241,6 +243,22 @@ def repair_regret2(state: _State, removed: list[int], rng: random.Random) -> Non
     _repair(state, removed, regret=True, rng=rng)
 
 
+def drop_broken_trips(
+    inst: Instance, fleet: Fleet, partial: list[Trip], removed: list[int]
+) -> None:
+    """Empty every trip in ``partial`` that no longer fits on its own and add
+    its stores to ``removed``, so repair puts them back.
+
+    Taking stores out can break a trip: with windows the truck may wait
+    longer for a later slot, and on travel times that break the triangle rule
+    a shortcut through the removed store is lost.
+    """
+    for t in partial:
+        if t and not trip_fits_time(inst, fleet, t):
+            removed.extend(t)
+            t.clear()
+
+
 DESTROY = {"random": destroy_random, "worst": destroy_worst, "related": destroy_related}
 REPAIR = {"greedy": repair_greedy, "regret2": repair_regret2}
 
@@ -310,6 +328,7 @@ def solve(
         removed = DESTROY[dn](inst, current, q, rng)
         gone = set(removed)
         partial = [[s for s in t if s not in gone] for t in current]
+        drop_broken_trips(inst, fleet, partial, removed)
         state = _State(inst, fleet, partial)
         REPAIR[rn](state, removed, rng)
         cand = state.trips
