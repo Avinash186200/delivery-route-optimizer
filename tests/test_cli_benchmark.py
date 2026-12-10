@@ -70,3 +70,13 @@ def test_cli_check_malformed_plan_file(tmp_path, capsys):
     bad.write_text(json.dumps({"plan": [[1, 2, 3]]}))
     assert cli.main(["check", "--instance", str(inst), "--plan", str(bad)]) == 1
     assert "PROBLEM" in capsys.readouterr().out
+
+
+def test_published_30_store_rows_reproduce():
+    # Pinned to docs/results.md so a change in data or solvers shows up in CI.
+    rows = benchmark.run((30,), Fleet(), only=["secondary", "Clarke-Wright"])
+    got = {r.method: (round(r.report.km, 1), r.report.trucks, r.report.trips) for r in rows}
+    assert got == {
+        "Farthest-first + secondary trips": (619.5, 3, 5),
+        "Clarke-Wright savings": (498.4, 4, 4),
+    }
