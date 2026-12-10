@@ -13,6 +13,11 @@ reproducible offline:
 ``winding`` turns straight-line distance into road distance (roads are not
 straight). With ``asymmetric > 0`` each direction of a pair gets its own
 random time factor, which mimics one-way streets and uphill/downhill legs.
+
+Optional **time windows**: ``windows[i] = (earliest, latest)`` is when service
+may start at store ``i``, in minutes from the start of the day. ``windows[0]``
+is the warehouse's opening hours: trucks leave no earlier than it opens and
+must be back by the time it closes. ``windows=None`` means no windows at all.
 """
 
 from __future__ import annotations
@@ -35,6 +40,7 @@ class Instance:
     dist: list[list[float]]
     time: list[list[float]]
     coords: list[tuple[float, float]] = field(default_factory=list)
+    windows: list[tuple[float, float]] | None = None
 
     def __post_init__(self) -> None:
         n = len(self.demand)
@@ -51,6 +57,22 @@ class Instance:
             raise ValueError("distances and times must be >= 0")
         if self.coords and len(self.coords) != n:
             raise ValueError("coords length must match demand length")
+        if self.windows is not None:
+            if len(self.windows) != n:
+                raise ValueError(f"windows must have {n} entries (warehouse first)")
+            clean = []
+            for i, w in enumerate(self.windows):
+                if len(w) != 2:
+                    raise ValueError(f"window {i} must be (earliest, latest)")
+                e, lt = float(w[0]), float(w[1])
+                if not (math.isfinite(e) and math.isfinite(lt)):
+                    raise ValueError(f"window {i} must be finite")
+                if e < 0 or lt < 0:
+                    raise ValueError(f"window {i}: times must be >= 0")
+                if e > lt:
+                    raise ValueError(f"window {i}: earliest {e:g} > latest {lt:g}")
+                clean.append((e, lt))
+            self.windows = clean
 
     @property
     def n_stores(self) -> int:
@@ -61,22 +83,27 @@ class Instance:
         return list(range(1, len(self.demand)))
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "name": self.name,
             "demand": self.demand,
             "dist_km": self.dist,
             "time_min": self.time,
             "coords": [list(c) for c in self.coords],
         }
+        if self.windows is not None:
+            d["windows"] = [list(w) for w in self.windows]
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> Instance:
+        windows = d.get("windows")
         return cls(
             name=d.get("name", "instance"),
             demand=[int(x) for x in d["demand"]],
             dist=[[float(x) for x in row] for row in d["dist_km"]],
             time=[[float(x) for x in row] for row in d["time_min"]],
             coords=[(float(a), float(b)) for a, b in d.get("coords", [])],
+            windows=None if windows is None else [(float(a), float(b)) for a, b in windows],
         )
 
     def save(self, path: str | Path) -> None:
@@ -143,15 +170,26 @@ def generate(
     speed_kmh: float = 35.0,
     asymmetric: float = 0.0,
     center: tuple[float, float] = (19.0, 73.0),
+    windows: float | None = None,
+    day_hours: float = 8.0,
 ) -> Instance:
     """Seeded synthetic instance: stores scattered around a central warehouse.
 
     Stores are placed in a few loose towns (Gaussian blobs) plus some
     scattered points, which is what a real store map tends to look like.
     ``center`` is an arbitrary (lat, lon); nothing depends on it being real.
+
+    ``windows=0.4`` gives 40% of stores a delivery slot (see
+    :func:`make_windows`); the warehouse is open for ``day_hours``. The slots
+    use their own random generator, so stores, demands and matrices are the
+    same as with ``windows=None``.
     """
     if n_stores < 1:
         raise ValueError("n_stores must be >= 1")
+    if windows is not None and not 0.0 <= windows <= 1.0:
+        raise ValueError("windows must be a fraction in [0, 1]")
+    if day_hours <= 0:
+        raise ValueError("day_hours must be positive")
     lo, hi = demand_range
     if lo < 1 or hi < lo:
         raise ValueError("demand_range must be (lo, hi) with 1 <= lo <= hi")
@@ -185,13 +223,55 @@ def generate(
 
     demand = [0] + [rng.randint(lo, hi) for _ in range(n_stores)]
     dist, time = build_matrices(coords, winding, speed_kmh, asymmetric, seed=seed + 1)
-    return Instance(
-        name=f"synthetic-n{n_stores}-s{seed}" + ("-asym" if asymmetric else ""),
-        demand=demand,
-        dist=dist,
-        time=time,
-        coords=coords,
-    )
+    name = f"synthetic-n{n_stores}-s{seed}" + ("-asym" if asymmetric else "")
+    tw = None
+    if windows is not None:
+        tw = make_windows(time, windows, seed=seed, day_hours=day_hours)
+        name += f"-tw{round(windows * 100)}"
+    return Instance(name=name, demand=demand, dist=dist, time=time, coords=coords, windows=tw)
+
+
+WINDOW_SEED_OFFSET = 104_729  # keeps the slot generator apart from the store generator
+
+
+def make_windows(
+    time: list[list[float]],
+    fraction: float,
+    seed: int = 0,
+    day_hours: float = 8.0,
+    service_allowance: float = 15.0,
+) -> list[tuple[float, float]]:
+    """Delivery slots for a ``fraction`` of the stores; the rest are open all day.
+
+    The warehouse is open from 0 to ``day_hours``. A slot is 2-4 hours long,
+    either in the morning (starts in the first hour) or the afternoon (ends in
+    the last hour). Each slot is kept reachable on its own: a morning slot
+    never closes before a truck could get there, and an afternoon slot closes
+    early enough to serve the store (``service_allowance`` minutes) and drive
+    back before the warehouse closes.
+
+    Uses ``random.Random(seed + WINDOW_SEED_OFFSET)``, separate from the
+    generator that places the stores.
+    """
+    if not 0.0 <= fraction <= 1.0:
+        raise ValueError("fraction must be in [0, 1]")
+    rng = random.Random(seed + WINDOW_SEED_OFFSET)
+    n = len(time)
+    close = round(day_hours * 60.0, 1)
+    windows = [(0.0, close)] * n
+    k = round(fraction * (n - 1))
+    for s in sorted(rng.sample(range(1, n), k)):
+        length = rng.uniform(120.0, 240.0)
+        out, back = time[0][s], time[s][0]
+        if rng.random() < 0.5:
+            earliest = rng.uniform(0.0, 60.0)
+            latest = max(earliest + length, out)
+        else:
+            latest = close - back - service_allowance - rng.uniform(0.0, 45.0)
+            earliest = max(0.0, latest - length)
+        latest = min(max(latest, earliest), close)
+        windows[s] = (round(earliest, 1), round(latest, 1))
+    return windows
 
 
 def tiny_instance() -> Instance:
