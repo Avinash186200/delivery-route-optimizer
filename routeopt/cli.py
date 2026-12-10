@@ -16,10 +16,37 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import alns, benchmark, farthest_first, ga, local_search, savings
-from .evaluate import Fleet, Plan, check, flatten, pack_trips
+from .evaluate import (
+    Fleet,
+    Plan,
+    TruckType,
+    assign_types,
+    check,
+    flatten,
+    pack_trips,
+    parse_truck_types,
+    truck_times,
+)
 from .instance import Instance, generate
 
 METHODS = ("farthest", "savings", "farthest-ls", "savings-ls", "ga", "alns")
+
+
+def _truck_types(spec: str) -> tuple[TruckType, ...]:
+    try:
+        return parse_truck_types(spec)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
+
+
+def _fraction(text: str) -> float:
+    try:
+        x = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number") from None
+    if not 0.0 <= x <= 1.0:
+        raise argparse.ArgumentTypeError("must be a fraction between 0 and 1, e.g. 0.4")
+    return x
 
 
 def _fleet_args(p: argparse.ArgumentParser, trucks: bool = True) -> None:
@@ -32,6 +59,15 @@ def _fleet_args(p: argparse.ArgumentParser, trucks: bool = True) -> None:
     )
     if trucks:
         g.add_argument("--trucks", type=int, default=None, help="fleet size (default unlimited)")
+    g.add_argument(
+        "--truck-types",
+        type=_truck_types,
+        default=(),
+        metavar="SPEC",
+        help="mixed fleet, e.g. 'small:40:6:0:0.8,large:80::50:1.2' "
+        "(name:capacity:count:fixed_cost:cost_per_km; blank count = unlimited). "
+        "Replaces --capacity.",
+    )
 
 
 def _instance_args(p: argparse.ArgumentParser) -> None:
@@ -39,16 +75,26 @@ def _instance_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--stores", type=int, default=30, help="stores to generate (default 30)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--asymmetric", type=float, default=0.0, help="time asymmetry, e.g. 0.15")
+    p.add_argument(
+        "--windows", type=_fraction, default=None, help="share of stores with a delivery slot"
+    )
 
 
 def _fleet(a: argparse.Namespace) -> Fleet:
-    return Fleet(a.capacity, a.max_hours, a.service_min, a.reload_min, getattr(a, "trucks", None))
+    return Fleet(
+        a.capacity,
+        a.max_hours,
+        a.service_min,
+        a.reload_min,
+        getattr(a, "trucks", None),
+        a.truck_types,
+    )
 
 
 def _instance(a: argparse.Namespace) -> Instance:
     if a.instance:
         return Instance.load(a.instance)
-    return generate(a.stores, seed=a.seed, asymmetric=a.asymmetric)
+    return generate(a.stores, seed=a.seed, asymmetric=a.asymmetric, windows=a.windows)
 
 
 def solve_plan(inst: Instance, fleet: Fleet, method: str, seed: int = 0, **kw) -> Plan:
@@ -57,9 +103,9 @@ def solve_plan(inst: Instance, fleet: Fleet, method: str, seed: int = 0, **kw) -
         return res.plan
     unlimited = replace(fleet, num_trucks=None)
     if method == "savings":
-        return savings.solve(inst, unlimited)
+        return pack_trips(inst, unlimited, savings.solve_trips(inst, unlimited))
     if method == "farthest-ls":
-        trips = flatten(farthest_first.solve(inst, unlimited).plan)
+        trips = flatten(farthest_first.solve(inst, fleet.unlimited()).plan)
         return pack_trips(inst, fleet, local_search.improve(inst, fleet, trips))
     if method == "savings-ls":
         trips = savings.solve_trips(inst, unlimited)
@@ -76,10 +122,30 @@ def solve_plan(inst: Instance, fleet: Fleet, method: str, seed: int = 0, **kw) -
 
 
 def cmd_generate(a: argparse.Namespace) -> int:
-    inst = generate(a.stores, seed=a.seed, asymmetric=a.asymmetric)
+    inst = generate(
+        a.stores, seed=a.seed, asymmetric=a.asymmetric, windows=a.windows, day_hours=a.day_hours
+    )
     inst.save(a.out)
-    print(f"wrote {a.out}: {inst.n_stores} stores, total demand {sum(inst.demand)}")
+    extra = ""
+    if inst.windows is not None:
+        day = inst.windows[0][1]
+        slots = sum(1 for w in inst.windows[1:] if w != (0.0, day))
+        extra = f", {slots} with a delivery slot"
+    print(f"wrote {a.out}: {inst.n_stores} stores, total demand {sum(inst.demand)}{extra}")
     return 0
+
+
+def _print_plan(inst: Instance, fleet: Fleet, plan: Plan) -> None:
+    types = assign_types(inst, fleet, plan) if fleet.types else None
+    for k, truck in enumerate(plan, 1):
+        label = f" ({types[k - 1].name})" if types and types[k - 1] else ""
+        times = truck_times(inst, fleet, truck) if inst.windows is not None else None
+        for n, trip in enumerate(truck, 1):
+            route = " -> ".join(["W"] + [str(s) for s in trip] + ["W"])
+            when = ""
+            if times is not None and n <= len(times):
+                when = f"  [leave {times[n - 1].depart:.0f}, back {times[n - 1].end:.0f} min]"
+            print(f"truck {k}{label} trip {n}: {route}{when}")
 
 
 def cmd_solve(a: argparse.Namespace) -> int:
@@ -94,10 +160,7 @@ def cmd_solve(a: argparse.Namespace) -> int:
         iterations=a.iterations,
     )
     rep = check(inst, fleet, plan)
-    for k, truck in enumerate(plan, 1):
-        for n, trip in enumerate(truck, 1):
-            route = " -> ".join(["W"] + [str(s) for s in trip] + ["W"])
-            print(f"truck {k} trip {n}: {route}")
+    _print_plan(inst, fleet, plan)
     if a.method == "farthest":
         print("\ncluster profile (km from warehouse per trip):")
         for row in farthest_first.cluster_profile(inst, plan):
@@ -134,11 +197,14 @@ def cmd_benchmark(a: argparse.Namespace) -> int:
         only=a.only,
         plot_dir=a.plots,
     )
-    text = benchmark.header(fleet, a.generations, a.iterations) + benchmark.to_markdown(rows)
+    text = benchmark.header(fleet, a.generations, a.iterations) + benchmark.to_markdown(rows, fleet)
+    if not a.no_scenario:
+        srows = benchmark.run_scenario(a.generations, a.iterations, only=a.only)
+        text += "\n" + benchmark.scenario_markdown(srows)
     print(text)
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.out).write_text(text, encoding="utf-8")
+        Path(a.out).write_text(text, encoding="utf-8", newline="\n")
     return 0
 
 
@@ -150,6 +216,15 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--stores", type=int, default=30)
     g.add_argument("--seed", type=int, default=0)
     g.add_argument("--asymmetric", type=float, default=0.0)
+    g.add_argument(
+        "--windows",
+        type=_fraction,
+        default=None,
+        help="share of stores that get a 2-4 h morning or afternoon slot, e.g. 0.4",
+    )
+    g.add_argument(
+        "--day-hours", type=float, default=8.0, help="warehouse opening hours (default 8)"
+    )
     g.add_argument("--out", type=Path, required=True)
     g.set_defaults(func=cmd_generate)
 
@@ -176,6 +251,11 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--only", nargs="*", help="run only methods whose name contains these words")
     b.add_argument("--out", type=Path, help="write the markdown here, e.g. docs/results.md")
     b.add_argument("--plots", type=Path, help="save route plots here (needs matplotlib)")
+    b.add_argument(
+        "--no-scenario",
+        action="store_true",
+        help="skip the extra time-window and mixed-fleet scenario",
+    )
     _fleet_args(b, trucks=False)  # the benchmark always uses unlimited trucks
     b.set_defaults(func=cmd_benchmark)
     return ap

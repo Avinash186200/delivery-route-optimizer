@@ -5,6 +5,7 @@ import pytest
 
 from routeopt import benchmark, cli, plot
 from routeopt.evaluate import Fleet, TruckType
+from routeopt.instance import Instance
 
 
 def test_benchmark_rows_are_feasible_and_table_has_columns():
@@ -132,3 +133,70 @@ def test_typed_main_table_gains_a_cost_column():
     md = benchmark.to_markdown(rows, fleet)
     assert "| Method | Total km | Cost |" in md
     assert re.search(r"\| \d+ s \+ \d+ l \|", md)
+
+
+def test_cli_windows_and_truck_types_round_trip(tmp_path, capsys):
+    inst = tmp_path / "inst.json"
+    plan = tmp_path / "plan.json"
+    args = ["generate", "--stores", "20", "--seed", "4", "--windows", "0.4", "--out", str(inst)]
+    assert cli.main(args) == 0
+    assert "8 with a delivery slot" in capsys.readouterr().out
+    loaded = Instance.load(inst)
+    assert loaded.windows is not None and len(loaded.windows) == 21
+    types = ["--truck-types", "small:30:3:0:0.8,large:60::40:1.2", "--reload-min", "15"]
+    for method in cli.METHODS:
+        solve = ["solve", "--instance", str(inst), "--method", method, "--out", str(plan)]
+        assert cli.main(solve + types + ["--generations", "3", "--iterations", "30"]) == 0
+        out = capsys.readouterr().out
+        assert "(large)" in out or "(small)" in out
+        assert "[leave" in out
+        assert '"cost"' in out and '"wait_h"' in out
+        assert cli.main(["check", "--instance", str(inst), "--plan", str(plan)] + types) == 0
+        assert '"feasible": true' in capsys.readouterr().out
+
+
+def test_cli_check_reports_count_overrun(tmp_path, capsys):
+    inst = tmp_path / "inst.json"
+    plan = tmp_path / "plan.json"
+    cli.main(["generate", "--stores", "20", "--seed", "4", "--out", str(inst)])
+    cli.main(["solve", "--instance", str(inst), "--method", "savings", "--out", str(plan)])
+    capsys.readouterr()
+    code = cli.main(
+        ["check", "--instance", str(inst), "--plan", str(plan), "--truck-types", "only:60:1"]
+    )
+    assert code == 1
+    assert "only trucks used > count 1" in capsys.readouterr().out
+
+
+def test_cli_solve_generates_windows_on_the_fly(capsys):
+    assert cli.main(["solve", "--stores", "15", "--windows", "0.5", "--method", "savings"]) == 0
+    assert '"wait_h"' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "args, msg",
+    [
+        (["solve", "--truck-types", "small"], "name:capacity"),
+        (["solve", "--truck-types", "small:big"], "integers"),
+        (["solve", "--truck-types", "a:10,a:20"], "unique"),
+        (["check", "--instance", "x", "--plan", "y", "--truck-types", "v:0"], "capacity"),
+        (["generate", "--windows", "1.5", "--out", "x.json"], "fraction"),
+        (["generate", "--windows", "lots", "--out", "x.json"], "not a number"),
+    ],
+)
+def test_cli_rejects_bad_fleet_and_window_options(args, msg, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(args)
+    assert e.value.code == 2
+    err = capsys.readouterr().err
+    assert msg in err
+    assert "Traceback" not in err
+
+
+def test_cli_benchmark_can_skip_the_scenario(tmp_path):
+    out = tmp_path / "results.md"
+    args = ["benchmark", "--sizes", "12", "--generations", "2", "--iterations", "20"]
+    assert cli.main(args + ["--no-scenario", "--out", str(out)]) == 0
+    assert "## Scenario" not in out.read_text()
+    assert cli.main(args + ["--out", str(out)]) == 0
+    assert "## Scenario: 80 stores" in out.read_text()
