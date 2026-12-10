@@ -5,8 +5,8 @@
 ![Python 3.10-3.12](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)
 
 Daily delivery routes from one warehouse to many stores, under truck capacity and
-driving hours. It starts with a route method I designed years ago and adds the
-standard modern methods next to it, all measured on the same data.
+driving hours. The standard modern methods sit next to my original one, all measured
+on the same data.
 
 I designed the original approach years ago; this is a clean rebuild from memory with
 modern methods added. No old code, no real data. Everything here is synthetic and
@@ -255,7 +255,7 @@ docs/img/            route plots
 - **One truck type.** A heterogeneous fleet (small vans, big trucks) is not modelled.
 - **Static travel times.** No live traffic or time-of-day speeds.
 - **Pure Python.** Fine up to a few hundred stores. Beyond that you want a compiled
-  solver. Google OR-Tools is a good free alternative with capacity and time
+  solver. OR-Tools (an open-source solver suite) is a good free alternative with capacity and time
   dimensions built in; it is not used here.
 - **Learned heuristics,** further reading only: attention-model reinforcement learning
   for routing (Kool, van Hoof and Welling, ICLR 2019) learns a construction policy

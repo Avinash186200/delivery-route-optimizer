@@ -6,7 +6,7 @@ from routeopt.instance import generate
 
 
 def test_tiny_matches_hand_trace(tiny, tiny_fleet):
-    # Worked by hand in the README walkthrough (docs/method.md).
+    # Worked by hand in docs/method.md, section 2.
     res = farthest_first.solve(tiny, tiny_fleet)
     assert res.plan == [[[5]], [[3, 2]], [[6, 4, 1]]]
     assert res.unserved == []

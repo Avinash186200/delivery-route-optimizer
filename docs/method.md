@@ -1,6 +1,7 @@
 # Method notes
 
-These notes go one level deeper than the README. Every claim here has a test.
+These notes go one level deeper than the README. The key behaviours have tests, named
+inline. Parameter values (temperatures, scores, probabilities) are the defaults in the code.
 
 ## 1. Data model
 
